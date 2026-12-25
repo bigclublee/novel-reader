@@ -29,6 +29,3 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 walkdir = "2"
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
-
-[dev-dependencies]
-tempfile = "3"
