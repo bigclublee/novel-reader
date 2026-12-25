@@ -663,11 +663,15 @@ fn rewrite_images(
     book_cache_dir: &Path,
 ) -> String {
     static IMG_TAG_RE: OnceLock<Regex> = OnceLock::new();
+    static DATA_LOCAL_SRC_ATTR_RE: OnceLock<Regex> = OnceLock::new();
     static SRC_ATTR_RE: OnceLock<Regex> = OnceLock::new();
     static SVG_IMAGE_RE: OnceLock<Regex> = OnceLock::new();
     static HREF_ATTR_RE: OnceLock<Regex> = OnceLock::new();
 
     let img_tag_re = IMG_TAG_RE.get_or_init(|| Regex::new(r"(?is)<img\b[^>]*>").unwrap());
+    let data_local_src_attr_re = DATA_LOCAL_SRC_ATTR_RE.get_or_init(|| {
+        Regex::new(r#"(?is)\bdata-local-src(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?"#).unwrap()
+    });
     let src_attr_re = SRC_ATTR_RE
         .get_or_init(|| Regex::new(r#"(?is)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap());
     let svg_image_re =
@@ -676,11 +680,12 @@ fn rewrite_images(
         Regex::new(r#"(?is)\b(?:xlink:)?href\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap()
     });
 
-    // 1. Rewrite <img src="..."> -> <img src="" data-local-src="<abs_path>" ...>
+    // 1. Strip any attacker-authored data-local-src first, then rewrite <img src="...">
     let after_img = img_tag_re
         .replace_all(html, |caps: &regex::Captures<'_>| {
             let tag = caps.get(0).map(|m| m.as_str()).unwrap_or("");
-            if let Some(src_caps) = src_attr_re.captures(tag) {
+            let cleaned_tag = data_local_src_attr_re.replace_all(tag, "");
+            if let Some(src_caps) = src_attr_re.captures(&cleaned_tag) {
                 let raw_src = src_caps
                     .get(1)
                     .or_else(|| src_caps.get(2))
@@ -693,10 +698,12 @@ fn rewrite_images(
                         r#"src="" data-local-src="{}""#,
                         escape_html_attr(&cached_path)
                     );
-                    return src_attr_re.replace(tag, replacement.as_str()).into_owned();
+                    return src_attr_re
+                        .replace(&cleaned_tag, regex::NoExpand(replacement.as_str()))
+                        .into_owned();
                 }
             }
-            tag.to_string()
+            cleaned_tag.into_owned()
         })
         .into_owned();
 
@@ -994,5 +1001,68 @@ mod tests {
         );
         assert!(!sanitized.contains("javascript:"));
         assert!(!sanitized.contains("<iframe"));
+    }
+
+    #[test]
+    fn test_untrusted_data_local_src_stripped_from_adversarial_epub() {
+        let tmp = TempDir::new();
+        let epub_path = tmp.path().join("adversarial.epub");
+        let cache_root = tmp.path().join("epub-cache");
+
+        {
+            let file = std::fs::File::create(&epub_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+
+            zip.start_file("mimetype", opts).unwrap();
+            zip.write_all(b"application/epub+zip").unwrap();
+
+            zip.start_file("META-INF/container.xml", opts).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#,
+            )
+            .unwrap();
+
+            zip.start_file("OEBPS/content.opf", opts).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Adversarial</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>"#,
+            )
+            .unwrap();
+
+            zip.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>Adversarial</title></head>
+<body>
+  <img src="" alt="x onerror=alert(1) y" data-local-src="https://evil/$'.png" />
+</body>
+</html>"#,
+            )
+            .unwrap();
+
+            zip.finish().unwrap();
+        }
+
+        let ch = read_epub_chapter(&epub_path, "adv-book", &cache_root, 0).unwrap();
+        assert!(!ch.content.contains("data-local-src"));
+        assert!(!ch.content.contains("https://evil"));
     }
 }

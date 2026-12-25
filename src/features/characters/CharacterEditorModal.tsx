@@ -30,7 +30,7 @@ type PendingImage =
     };
 
 const GROUP_SUGGESTIONS = ['主要角色', '配角', '反派', '勢力／組織'];
-const IMAGE_PATH_REGEX = /\.(png|jpe?g|webp|gif|bmp)$/i;
+const IMAGE_PATH_REGEX = /\.(png|jpe?g|webp|gif)$/i;
 
 function isImagePath(filePath: string): boolean {
   return IMAGE_PATH_REGEX.test(filePath.trim());
@@ -42,11 +42,11 @@ function inferExtHint(file: File): string {
   if (mime === 'image/jpeg' || mime === 'image/jpg') return 'jpg';
   if (mime === 'image/webp') return 'webp';
   if (mime === 'image/gif') return 'gif';
-  if (mime === 'image/bmp') return 'bmp';
   const match = file.name.match(/\.([a-z0-9]+)$/i);
   if (match) {
     const ext = match[1].toLowerCase();
-    return ext === 'jpeg' ? 'jpg' : ext;
+    if (ext === 'jpeg' || ext === 'jpg') return 'jpg';
+    if (ext === 'png' || ext === 'webp' || ext === 'gif') return ext;
   }
   return 'png';
 }

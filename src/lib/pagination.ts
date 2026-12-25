@@ -188,6 +188,8 @@ function escapeHtmlAttr(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
+const UNSAFE_LOCAL_SRC_RE = /^(?:https?:\/\/|javascript:|data:|blob:|\/\/)/i;
+
 export function hydrateEpubHtml(
   html: string,
   urlResolver: (localPath: string) => string,
@@ -205,16 +207,23 @@ export function hydrateEpubHtml(
       return imgTag;
     }
 
-    const decodedPath = decodeHtmlAttr(rawLocalPath);
+    const decodedPath = decodeHtmlAttr(rawLocalPath).trim();
+    if (!decodedPath || UNSAFE_LOCAL_SRC_RE.test(decodedPath)) {
+      return imgTag.replace(
+        /\s*\bdata-local-src\s*=\s*(?:"[^"]*"|'[^']*')/gi,
+        '',
+      );
+    }
+
     const resolvedUrl = escapeHtmlAttr(urlResolver(decodedPath));
 
     if (/\ssrc\s*=\s*(?:"[^"]*"|'[^']*')/i.test(imgTag)) {
       return imgTag.replace(
         /(\s)src\s*=\s*(?:"[^"]*"|'[^']*')/i,
-        `$1src="${resolvedUrl}"`,
+        (_m, ws: string) => `${ws}src="${resolvedUrl}"`,
       );
     }
 
-    return imgTag.replace(/^<img\b/i, `<img src="${resolvedUrl}"`);
+    return imgTag.replace(/^<img\b/i, () => `<img src="${resolvedUrl}"`);
   });
 }

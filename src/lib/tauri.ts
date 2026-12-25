@@ -279,7 +279,7 @@ export async function pickImageFiles(): Promise<string[]> {
     filters: [
       {
         name: '圖片檔案',
-        extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
+        extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'],
       },
     ],
   });

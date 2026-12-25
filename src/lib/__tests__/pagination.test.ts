@@ -295,6 +295,29 @@ describe('hydrateEpubHtml', () => {
     );
     expect(output).toContain('data-local-src="C:\\cache\\scene&amp;1.jpg"');
   });
+
+  it('rejects remote URLs in data-local-src and prevents $ replacement breakout', () => {
+    const remotePayload =
+      '<img src="" alt="x onerror=alert(1) y" data-local-src="https://evil/$\'.png">';
+    const remoteOut = hydrateEpubHtml(remotePayload, (p) => p);
+    expect(remoteOut).not.toContain('https://evil');
+    expect(remoteOut).not.toContain('data-local-src');
+    expect(remoteOut).toContain('src=""');
+    expect(remoteOut).toContain('alt="x onerror=alert(1) y"');
+    expect(remoteOut).not.toMatch(/"\s+onerror=/i);
+
+    const localDollarPayload =
+      '<img src="" alt="x onerror=alert(1) y" data-local-src="C:\\cache\\$\'pic.png">';
+    const localOut = hydrateEpubHtml(
+      localDollarPayload,
+      (p) => `asset://localhost/${p}`,
+    );
+    expect(localOut).toContain('src="asset://localhost/C:\\cache\\$\'pic.png"');
+    expect(localOut).toContain('alt="x onerror=alert(1) y"');
+    // Ensure $' was NOT expanded to duplicate the trailing alt attribute outside quotes
+    expect(localOut.match(/onerror=alert\(1\)/g)).toHaveLength(1);
+    expect(localOut).not.toMatch(/"\s+onerror=/i);
+  });
 });
 
 describe('themes and hexToRgba', () => {
