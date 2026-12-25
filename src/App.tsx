@@ -1,10 +1,42 @@
+import { useEffect, useState } from 'react';
+import { CharacterFloatWindow } from './windows/CharacterFloatWindow';
+import { MainWindow } from './windows/MainWindow';
+import { MiniReaderWindow } from './windows/MiniReaderWindow';
+
+type WindowRoute = 'main' | 'mini-reader' | 'character-float';
+
+function resolveRoute(hash: string): WindowRoute {
+  const normalized = hash.replace(/^#/, '').trim();
+  if (normalized === '/mini-reader' || normalized.startsWith('/mini-reader?')) {
+    return 'mini-reader';
+  }
+  if (
+    normalized === '/character-float' ||
+    normalized.startsWith('/character-float?')
+  ) {
+    return 'character-float';
+  }
+  return 'main';
+}
+
 export default function App() {
-  return (
-    <main className="min-h-screen bg-stone-50 text-stone-900 flex items-center justify-center p-8">
-      <div className="text-center space-y-2">
-        <h1 className="text-3xl font-semibold tracking-tight">Novel Reader</h1>
-        <p className="text-sm text-stone-500">Desktop novel reader workspace ready.</p>
-      </div>
-    </main>
+  const [route, setRoute] = useState<WindowRoute>(() =>
+    resolveRoute(typeof window !== 'undefined' ? window.location.hash : ''),
   );
+
+  useEffect(() => {
+    const handleHashChange = () => {
+      setRoute(resolveRoute(window.location.hash));
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
+
+  if (route === 'mini-reader') {
+    return <MiniReaderWindow />;
+  }
+  if (route === 'character-float') {
+    return <CharacterFloatWindow />;
+  }
+  return <MainWindow />;
 }

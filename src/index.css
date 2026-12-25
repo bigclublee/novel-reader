@@ -1,5 +1,15 @@
 @import "tailwindcss";
 
+/* Allow frameless transparent floating windows to blend cleanly onto desktop */
+html,
+body,
+#root {
+  background: transparent;
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
 /* Pure horizontal EPUB content styling that inherits active reader theme */
 .epub-content {
   writing-mode: horizontal-tb !important;
