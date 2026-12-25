@@ -139,6 +139,8 @@ export function CharacterEditorModal({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const objectUrlsRef = useRef<string[]>([]);
+  const createdCharacterIdRef = useRef<string | null>(null);
+  const uploadedImageCountRef = useRef<number>(0);
 
   const clearPendingImages = useCallback(() => {
     for (const url of objectUrlsRef.current) {
@@ -151,6 +153,8 @@ export function CharacterEditorModal({
   useEffect(() => {
     if (!open) {
       clearPendingImages();
+      createdCharacterIdRef.current = null;
+      uploadedImageCountRef.current = 0;
       setErrorMessage(null);
       setIsDraggingOver(false);
       return;
@@ -159,6 +163,8 @@ export function CharacterEditorModal({
     setAlias(character?.alias ?? '');
     setGroupName(character?.groupName ?? '');
     setNotes(character?.notes ?? '');
+    createdCharacterIdRef.current = null;
+    uploadedImageCountRef.current = 0;
     clearPendingImages();
     setErrorMessage(null);
   }, [open, character, clearPendingImages]);
@@ -369,10 +375,11 @@ export function CharacterEditorModal({
     try {
       let targetCharacterId: string;
       const existingImageCount = character?.images.length ?? 0;
+      const existingCharacterId = character?.id ?? createdCharacterIdRef.current;
 
-      if (character) {
+      if (existingCharacterId) {
         const updated = await api.updateCharacter({
-          characterId: character.id,
+          characterId: existingCharacterId,
           bookId,
           name: trimmedName,
           alias: alias.trim(),
@@ -389,11 +396,13 @@ export function CharacterEditorModal({
           notes: notes.trim(),
         });
         targetCharacterId = created.id;
+        createdCharacterIdRef.current = created.id;
       }
 
-      for (let i = 0; i < pendingImages.length; i += 1) {
-        const img = pendingImages[i];
-        const isPrimary = existingImageCount === 0 && i === 0;
+      const imagesToUpload = [...pendingImages];
+      for (const img of imagesToUpload) {
+        const isPrimary =
+          existingImageCount === 0 && uploadedImageCountRef.current === 0;
         if (img.kind === 'path') {
           await api.addCharacterImageFromPath({
             characterId: targetCharacterId,
@@ -412,6 +421,14 @@ export function CharacterEditorModal({
             isPrimary,
           });
         }
+
+        uploadedImageCountRef.current += 1;
+        if (img.previewUrl) {
+          revokeObjectUrl(img.previewUrl);
+        }
+        setPendingImages((prev) =>
+          prev.filter((item) => item.localId !== img.localId),
+        );
       }
 
       await onSaved(targetCharacterId);

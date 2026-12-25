@@ -22,6 +22,7 @@ export interface CharacterGalleryProps {
   onRefresh: () => Promise<void>;
   onOpenLightbox: (src: string, caption?: string) => void;
   onBack?: () => void;
+  hideBackOnWide?: boolean;
   enableGlobalInput?: boolean;
   onError?: (message: string) => void;
 }
@@ -112,6 +113,7 @@ export function CharacterGallery({
   onRefresh,
   onOpenLightbox,
   onBack,
+  hideBackOnWide = false,
   enableGlobalInput = true,
   onError,
 }: CharacterGalleryProps) {
@@ -387,14 +389,23 @@ export function CharacterGallery({
       {/* Top navigation & actions */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         {onBack ? (
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium opacity-80 transition hover:bg-current/10 hover:opacity-100"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>返回列表</span>
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={onBack}
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium opacity-80 transition hover:bg-current/10 hover:opacity-100 ${
+                hideBackOnWide ? 'min-[560px]:hidden' : ''
+              }`}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>返回列表</span>
+            </button>
+            {hideBackOnWide && (
+              <span className="hidden text-xs font-medium opacity-60 min-[560px]:inline">
+                角色詳情
+              </span>
+            )}
+          </>
         ) : (
           <span className="text-xs font-medium opacity-60">角色詳情</span>
         )}

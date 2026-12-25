@@ -391,6 +391,7 @@ export function CharacterPanel({
                   setLightboxImage({ src, caption })
                 }
                 onBack={() => setNarrowShowDetail(false)}
+                hideBackOnWide
                 enableGlobalInput={!editorOpen}
                 onError={setErrorMessage}
               />

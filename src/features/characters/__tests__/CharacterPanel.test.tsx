@@ -348,4 +348,103 @@ describe('CharacterPanel', () => {
       expect(screen.getByText('白羽')).toBeInTheDocument();
     });
   });
+
+  it('does not duplicate character creation when an image upload fails and the user retries saving', async () => {
+    mockApi.addCharacterImageFromBytes
+      .mockResolvedValueOnce({
+        id: 'img-ok-1',
+        characterId: 'char-new-1',
+        imagePath: 'D:/AppData/chars/first.png',
+        label: '圖一',
+        isPrimary: true,
+        sortOrder: 0,
+        createdAt: 1700000600,
+      })
+      .mockRejectedValueOnce(new Error('磁碟寫入失敗'))
+      .mockResolvedValueOnce({
+        id: 'img-ok-2',
+        characterId: 'char-new-1',
+        imagePath: 'D:/AppData/chars/second.jpg',
+        label: '圖二',
+        isPrimary: false,
+        sortOrder: 1,
+        createdAt: 1700000601,
+      });
+
+    render(<CharacterPanel bookId="book-1" layout="sidebar" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('林清風')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /新增角色/ }));
+    const dialog = screen.getByRole('dialog', { name: '新增角色' });
+
+    fireEvent.change(within(dialog).getByLabelText(/角色名稱/), {
+      target: { value: '葉無塵' },
+    });
+
+    const firstFile = new File([new Uint8Array([1, 2, 3])], 'first.png', {
+      type: 'image/png',
+    });
+    const secondFile = new File([new Uint8Array([4, 5, 6])], 'second.jpg', {
+      type: 'image/jpeg',
+    });
+
+    await act(async () => {
+      fireEvent.paste(window, {
+        clipboardData: {
+          items: [
+            { kind: 'file', type: 'image/png', getAsFile: () => firstFile },
+            { kind: 'file', type: 'image/jpeg', getAsFile: () => secondFile },
+          ],
+          files: [firstFile, secondFile],
+        },
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(within(dialog).getAllByPlaceholderText(/圖片標籤/)).toHaveLength(2);
+    });
+
+    // First submit: creates character, uploads image 1, fails on image 2
+    fireEvent.click(within(dialog).getByRole('button', { name: '儲存角色' }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('磁碟寫入失敗')).toBeInTheDocument();
+    });
+
+    expect(mockApi.createCharacter).toHaveBeenCalledTimes(1);
+    expect(mockApi.addCharacterImageFromBytes).toHaveBeenCalledTimes(2);
+    // Only the failed second image should remain pending
+    expect(within(dialog).getAllByPlaceholderText(/圖片標籤/)).toHaveLength(1);
+
+    // Retry submit: must NOT call createCharacter again; updates existing character & uploads remaining image
+    fireEvent.click(within(dialog).getByRole('button', { name: '儲存角色' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '新增角色' })).not.toBeInTheDocument();
+    });
+
+    expect(mockApi.createCharacter).toHaveBeenCalledTimes(1);
+    expect(mockApi.updateCharacter).toHaveBeenCalledTimes(1);
+    expect(mockApi.updateCharacter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        characterId: 'char-new-1',
+        bookId: 'book-1',
+        name: '葉無塵',
+      }),
+    );
+    expect(mockApi.addCharacterImageFromBytes).toHaveBeenCalledTimes(3);
+    expect(mockApi.addCharacterImageFromBytes).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        characterId: 'char-new-1',
+        bookId: 'book-1',
+        bytes: [4, 5, 6],
+        extHint: 'jpg',
+        isPrimary: false,
+      }),
+    );
+  });
 });
