@@ -1,0 +1,483 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import {
+  computePageMetrics,
+  hydrateEpubHtml,
+  ratioToPage,
+} from '../../lib/pagination';
+import { toAssetUrl } from '../../lib/tauri';
+import type { ThemeDefinition } from '../../lib/themes';
+import type { AppSettings, ChapterContent } from '../../types/models';
+
+export interface ReaderContentProps {
+  chapter: ChapterContent;
+  totalChapters: number;
+  settings: AppSettings;
+  theme: ThemeDefinition;
+  initialRatio: number;
+  jumpToken: number;
+  landOnLastPage?: boolean;
+  onProgressChange: (ratio: number) => void;
+  onPageMetricsChange?: (metrics: { currentPage: number; totalPages: number }) => void;
+  onPrevChapter: (landOnLastPage?: boolean) => void;
+  onNextChapter: () => void;
+  onOpenImage: (src: string, caption?: string) => void;
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
+}
+
+export function ReaderContent({
+  chapter,
+  totalChapters,
+  settings,
+  theme,
+  initialRatio,
+  jumpToken,
+  landOnLastPage = false,
+  onProgressChange,
+  onPageMetricsChange,
+  onPrevChapter,
+  onNextChapter,
+  onOpenImage,
+}: ReaderContentProps) {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const pagedViewportRef = useRef<HTMLDivElement | null>(null);
+  const wheelLockRef = useRef<number>(0);
+
+  const [pageState, setPageState] = useState<{ currentPage: number; totalPages: number }>({
+    currentPage: 0,
+    totalPages: 1,
+  });
+
+  const isPaginated = settings.readingMode !== 'scroll';
+  const isDual = settings.readingMode === 'dual';
+  const hasPrevChapter = chapter.index > 0;
+  const hasNextChapter = chapter.index < totalChapters - 1;
+
+  // TXT paragraphs: pure text split on newlines, never mutating or highlighting character names
+  const txtParagraphs = useMemo(() => {
+    if (chapter.format !== 'txt') {
+      return [];
+    }
+    return chapter.content
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+  }, [chapter.content, chapter.format]);
+
+  // EPUB hydrated HTML
+  const hydratedHtml = useMemo(() => {
+    if (chapter.format !== 'epub') {
+      return '';
+    }
+    return hydrateEpubHtml(chapter.content, (localPath) => toAssetUrl(localPath) ?? '');
+  }, [chapter.content, chapter.format]);
+
+  const handleContentClick = useCallback(
+    (event: React.MouseEvent<HTMLElement>) => {
+      const target = event.target;
+      if (target instanceof HTMLImageElement) {
+        const src = target.getAttribute('src') || target.currentSrc;
+        if (src) {
+          event.stopPropagation();
+          const alt = target.getAttribute('alt') || undefined;
+          onOpenImage(src, alt);
+        }
+      }
+    },
+    [onOpenImage],
+  );
+
+  // ---- Scroll Mode Logic ----
+  useEffect(() => {
+    if (isPaginated) {
+      return;
+    }
+    const el = scrollContainerRef.current;
+    if (!el) {
+      return;
+    }
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    el.scrollTop = maxScroll > 0 ? Math.round(initialRatio * maxScroll) : 0;
+  }, [chapter.index, jumpToken, initialRatio, isPaginated]);
+
+  const handleScrollModeScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) {
+      return;
+    }
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, el.scrollTop / maxScroll)) : 0;
+    onProgressChange(ratio);
+  }, [onProgressChange]);
+
+  // ---- Paginated Mode Logic ----
+  const syncPageMetrics = useCallback(
+    (targetPage?: number) => {
+      const viewport = pagedViewportRef.current;
+      if (!viewport) {
+        return;
+      }
+      const metrics = computePageMetrics(
+        viewport.scrollWidth,
+        viewport.clientWidth,
+        viewport.scrollLeft,
+      );
+      if (targetPage !== undefined) {
+        const clamped = Math.min(metrics.totalPages - 1, Math.max(0, targetPage));
+        viewport.scrollLeft = clamped * viewport.clientWidth;
+        const nextMetrics = computePageMetrics(
+          viewport.scrollWidth,
+          viewport.clientWidth,
+          viewport.scrollLeft,
+        );
+        setPageState({
+          currentPage: nextMetrics.currentPage,
+          totalPages: nextMetrics.totalPages,
+        });
+        onPageMetricsChange?.({
+          currentPage: nextMetrics.currentPage,
+          totalPages: nextMetrics.totalPages,
+        });
+        return;
+      }
+      setPageState({
+        currentPage: metrics.currentPage,
+        totalPages: metrics.totalPages,
+      });
+      onPageMetricsChange?.({
+        currentPage: metrics.currentPage,
+        totalPages: metrics.totalPages,
+      });
+    },
+    [onPageMetricsChange],
+  );
+
+  useEffect(() => {
+    if (!isPaginated) {
+      return;
+    }
+    const viewport = pagedViewportRef.current;
+    if (!viewport) {
+      return;
+    }
+    const metrics = computePageMetrics(viewport.scrollWidth, viewport.clientWidth, 0);
+    const targetPage = landOnLastPage
+      ? Math.max(0, metrics.totalPages - 1)
+      : ratioToPage(initialRatio, metrics.totalPages);
+    syncPageMetrics(targetPage);
+  }, [
+    isPaginated,
+    chapter.index,
+    jumpToken,
+    initialRatio,
+    landOnLastPage,
+    settings.readingMode,
+    settings.fontSize,
+    settings.lineHeight,
+    settings.paragraphSpacing,
+    settings.pagePadding,
+    settings.fontFamily,
+    syncPageMetrics,
+  ]);
+
+  useEffect(() => {
+    if (!isPaginated) {
+      return;
+    }
+    const handleResize = () => syncPageMetrics();
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [isPaginated, syncPageMetrics]);
+
+  const goToPage = useCallback(
+    (nextPage: number) => {
+      const viewport = pagedViewportRef.current;
+      if (!viewport) {
+        return;
+      }
+      const metrics = computePageMetrics(
+        viewport.scrollWidth,
+        viewport.clientWidth,
+        viewport.scrollLeft,
+      );
+      if (nextPage < 0) {
+        if (hasPrevChapter) {
+          onPrevChapter(true);
+        }
+        return;
+      }
+      if (nextPage >= metrics.totalPages) {
+        if (hasNextChapter) {
+          onNextChapter();
+        }
+        return;
+      }
+      viewport.scrollLeft = nextPage * viewport.clientWidth;
+      const updated = computePageMetrics(
+        viewport.scrollWidth,
+        viewport.clientWidth,
+        viewport.scrollLeft,
+      );
+      setPageState({
+        currentPage: updated.currentPage,
+        totalPages: updated.totalPages,
+      });
+      onPageMetricsChange?.({
+        currentPage: updated.currentPage,
+        totalPages: updated.totalPages,
+      });
+      onProgressChange(updated.progressRatio);
+    },
+    [hasPrevChapter, hasNextChapter, onPrevChapter, onNextChapter, onPageMetricsChange, onProgressChange],
+  );
+
+  const goPrevPage = useCallback(() => {
+    goToPage(pageState.currentPage - 1);
+  }, [goToPage, pageState.currentPage]);
+
+  const goNextPage = useCallback(() => {
+    goToPage(pageState.currentPage + 1);
+  }, [goToPage, pageState.currentPage]);
+
+  // Keyboard navigation in paginated mode
+  useEffect(() => {
+    if (!isPaginated) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+      if (isEditableElement(event.target)) {
+        return;
+      }
+      if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+        event.preventDefault();
+        goPrevPage();
+      } else if (
+        event.key === 'ArrowRight' ||
+        event.key === 'PageDown' ||
+        event.key === ' '
+      ) {
+        event.preventDefault();
+        goNextPage();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isPaginated, goPrevPage, goNextPage]);
+
+  const handlePagedClick = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      // Allow image lightbox click first
+      const target = event.target as HTMLElement | null;
+      if (target instanceof HTMLImageElement) {
+        handleContentClick(event);
+        return;
+      }
+      if (target?.closest('button, a, input, textarea, select')) {
+        return;
+      }
+      const selection = window.getSelection?.();
+      if (selection && selection.toString().trim().length > 0) {
+        return;
+      }
+      const rect = event.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0) {
+        return;
+      }
+      const relativeX = (event.clientX - rect.left) / rect.width;
+      if (relativeX <= 0.25) {
+        goPrevPage();
+      } else if (relativeX >= 0.75) {
+        goNextPage();
+      }
+    },
+    [goPrevPage, goNextPage, handleContentClick],
+  );
+
+  const handlePagedWheel = useCallback(
+    (event: React.WheelEvent<HTMLDivElement>) => {
+      const now = Date.now();
+      if (now - wheelLockRef.current < 180) {
+        return;
+      }
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (Math.abs(delta) < 10) {
+        return;
+      }
+      wheelLockRef.current = now;
+      if (delta > 0) {
+        goNextPage();
+      } else {
+        goPrevPage();
+      }
+    },
+    [goNextPage, goPrevPage],
+  );
+
+  const typographyStyle: React.CSSProperties = {
+    fontFamily: settings.fontFamily,
+    fontSize: `${settings.fontSize}px`,
+    lineHeight: settings.lineHeight,
+    color: theme.text,
+    writingMode: 'horizontal-tb',
+    ['--reader-paragraph-spacing' as string]: `${settings.paragraphSpacing}px`,
+  };
+
+  const renderChapterBody = () => {
+    if (chapter.format === 'epub') {
+      return (
+        <div
+          className="epub-content"
+          onClick={handleContentClick}
+          dangerouslySetInnerHTML={{ __html: hydratedHtml }}
+        />
+      );
+    }
+
+    return (
+      <div>
+        {txtParagraphs.map((paragraph, idx) => (
+          <p
+            key={idx}
+            style={{
+              textIndent: '2em',
+              marginBottom: `${settings.paragraphSpacing}px`,
+            }}
+          >
+            {paragraph}
+          </p>
+        ))}
+      </div>
+    );
+  };
+
+  if (!isPaginated) {
+    return (
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScrollModeScroll}
+        style={{ backgroundColor: theme.bg, color: theme.text }}
+        className="flex-1 overflow-y-auto scroll-smooth"
+      >
+        <article
+          style={{
+            ...typographyStyle,
+            maxWidth: `${settings.maxWidth}px`,
+            padding: `${settings.pagePadding}px`,
+          }}
+          className="mx-auto min-h-full"
+        >
+          <header
+            style={{ borderColor: theme.border }}
+            className="mb-6 border-b pb-4"
+          >
+            <h1 className="text-2xl font-semibold tracking-tight">{chapter.title}</h1>
+          </header>
+
+          {renderChapterBody()}
+
+          <footer
+            style={{ borderColor: theme.border }}
+            className="mt-12 flex items-center justify-between border-t pt-6"
+          >
+            <button
+              type="button"
+              disabled={!hasPrevChapter}
+              onClick={() => onPrevChapter(false)}
+              style={{
+                borderColor: theme.border,
+                backgroundColor: theme.surface,
+                color: theme.text,
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-4 py-2 text-sm font-medium transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronLeft className="h-4 w-4" />
+              <span>上一章</span>
+            </button>
+            <button
+              type="button"
+              disabled={!hasNextChapter}
+              onClick={onNextChapter}
+              style={{
+                borderColor: theme.border,
+                backgroundColor: theme.surface,
+                color: theme.text,
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-4 py-2 text-sm font-medium transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <span>下一章</span>
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </footer>
+        </article>
+      </div>
+    );
+  }
+
+  // Paginated Mode (single / dual)
+  const columnGap = isDual ? Math.max(48, settings.pagePadding) : 0;
+
+  return (
+    <div
+      style={{ backgroundColor: theme.bg, color: theme.text }}
+      className="relative flex flex-1 flex-col overflow-hidden select-text"
+      onClick={handlePagedClick}
+      onWheel={handlePagedWheel}
+      data-reading-mode={settings.readingMode}
+    >
+      {/* Subtle center book-spine divider shadow in dual-page spread mode */}
+      {isDual && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-4 left-1/2 z-10 w-8 -translate-x-1/2"
+          style={{
+            background: theme.isDark
+              ? 'linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.45) 50%, transparent 100%)'
+              : 'linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.08) 50%, transparent 100%)',
+          }}
+        />
+      )}
+
+      <div
+        ref={pagedViewportRef}
+        className="h-full w-full flex-1 overflow-hidden"
+        style={{
+          padding: `${settings.pagePadding}px`,
+        }}
+      >
+        <article
+          style={{
+            ...typographyStyle,
+            height: '100%',
+            columnCount: isDual ? 2 : 1,
+            columnGap: `${columnGap}px`,
+            columnFill: 'auto',
+          }}
+        >
+          <header
+            style={{ borderColor: theme.border }}
+            className="mb-4 break-after-avoid border-b pb-3"
+          >
+            <h1 className="text-xl font-semibold tracking-tight">{chapter.title}</h1>
+          </header>
+
+          {renderChapterBody()}
+        </article>
+      </div>
+    </div>
+  );
+}
