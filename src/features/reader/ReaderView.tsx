@@ -9,6 +9,7 @@ import type {
   ChapterContent,
   ChapterSummary,
 } from '../../types/models';
+import { CharacterPanel } from '../characters/CharacterPanel';
 import { ImageLightbox } from './ImageLightbox';
 import { ReaderContent } from './ReaderContent';
 import { ReaderToolbar } from './ReaderToolbar';
@@ -444,11 +445,12 @@ export function ReaderView({
                 onPopOut: handleOpenCharacterFloat,
               })
             ) : (
-              <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-                <p style={{ color: theme.mutedText }} className="text-xs">
-                  人物對照面板尚未掛載
-                </p>
-              </div>
+              <CharacterPanel
+                bookId={bookId}
+                layout="sidebar"
+                onClose={() => setCharacterPanelOpen(false)}
+                onPopOut={handleOpenCharacterFloat}
+              />
             )}
           </aside>
         )}
