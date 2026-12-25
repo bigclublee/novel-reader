@@ -76,7 +76,6 @@ export function ReaderView({
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const currentChapterRef = useRef<number>(0);
-  const suppressSaveRef = useRef<boolean>(false);
 
   currentChapterRef.current = currentChapter;
 
@@ -89,9 +88,6 @@ export function ReaderView({
 
   const scheduleProgressSave = useCallback(
     (chapterIndex: number, ratio: number) => {
-      if (suppressSaveRef.current) {
-        return;
-      }
       clearPendingSave();
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = null;
@@ -116,21 +112,13 @@ export function ReaderView({
       opts?: { landOnLast?: boolean; skipSave?: boolean },
     ) => {
       const content = await api.getChapterContent(bookId, chapterIndex);
-      if (opts?.skipSave) {
-        suppressSaveRef.current = true;
-      }
       setChapter(content);
       setCurrentChapter(content.index);
       setProgressRatio(ratio);
       setInitialRatio(ratio);
       setLandOnLastPage(Boolean(opts?.landOnLast));
       setJumpToken((prev) => prev + 1);
-      if (opts?.skipSave) {
-        // Release suppression after React flushes synchronous scroll/page effects
-        queueMicrotask(() => {
-          suppressSaveRef.current = false;
-        });
-      } else {
+      if (!opts?.skipSave) {
         scheduleProgressSave(content.index, ratio);
       }
     },
@@ -216,14 +204,10 @@ export function ReaderView({
             skipSave: true,
           }).catch(() => {});
         } else {
-          suppressSaveRef.current = true;
           setProgressRatio(payload.progressRatio);
           setInitialRatio(payload.progressRatio);
           setLandOnLastPage(false);
           setJumpToken((prev) => prev + 1);
-          queueMicrotask(() => {
-            suppressSaveRef.current = false;
-          });
         }
       })
       .then((fn) => {

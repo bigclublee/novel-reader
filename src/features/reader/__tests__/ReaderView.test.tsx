@@ -306,36 +306,112 @@ describe('ReaderView', () => {
     expect(screen.queryByRole('dialog', { name: '圖片檢視' })).not.toBeInTheDocument();
   });
 
-  it('syncs external progress update from mini-reader without triggering updateProgress feedback loop', async () => {
-    render(
+  it('syncs external progress update from mini-reader without triggering updateProgress echo even when DOM scroll fires and timers advance', async () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <ReaderView
+          bookId={txtBook.id}
+          settings={DEFAULT_SETTINGS}
+          onUpdateSettings={vi.fn()}
+          onBackToShelf={vi.fn()}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText('晨霧未散，林清風站在山谷入口。')).toBeInTheDocument();
+      expect(progressListener).not.toBeNull();
+
+      const scrollEl = screen.getByTestId('reader-scroll-container');
+      Object.defineProperty(scrollEl, 'scrollHeight', { value: 2000, configurable: true });
+      Object.defineProperty(scrollEl, 'clientHeight', { value: 500, configurable: true });
+
+      await act(async () => {
+        progressListener?.({
+          bookId: txtBook.id,
+          chapterIndex: 1,
+          progressRatio: 0.4,
+          sourceWindow: 'mini-reader',
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText('石階蜿蜒向上，盡頭是一座古樸樓閣。')).toBeInTheDocument();
+
+      // Simulate browser firing DOM scroll event in response to programmatic scrollTop assignment
+      fireEvent.scroll(scrollEl);
+
+      // Advance past both programmatic guard (120ms) and save debounce (500ms)
+      await act(async () => {
+        vi.advanceTimersByTime(700);
+      });
+
+      expect(mockApi.updateProgress).not.toHaveBeenCalled();
+
+      // Subsequent genuine user scroll should still save progress normally
+      scrollEl.scrollTop = 900;
+      fireEvent.scroll(scrollEl);
+
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+      });
+
+      expect(mockApi.updateProgress).toHaveBeenCalledTimes(1);
+      expect(mockApi.updateProgress).toHaveBeenCalledWith(txtBook.id, 1, 0.6, 'main');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies exact multi-column stride geometry (paddingInline: 0, marginInline: P, columnGap: 2*P) in single and dual modes', async () => {
+    const singleSettings: AppSettings = {
+      ...DEFAULT_SETTINGS,
+      readingMode: 'single',
+      pagePadding: 40,
+    };
+
+    const { rerender } = render(
       <ReaderView
         bookId={txtBook.id}
-        settings={DEFAULT_SETTINGS}
+        settings={singleSettings}
         onUpdateSettings={vi.fn()}
         onBackToShelf={vi.fn()}
       />,
     );
 
     await waitFor(() => {
-      expect(screen.getByText('晨霧未散，林清風站在山谷入口。')).toBeInTheDocument();
+      expect(screen.getByTestId('reader-paged-viewport')).toBeInTheDocument();
     });
 
-    expect(progressListener).not.toBeNull();
+    const viewport = screen.getByTestId('reader-paged-viewport');
+    const article = screen.getByTestId('reader-paged-article');
 
-    await act(async () => {
-      progressListener?.({
-        bookId: txtBook.id,
-        chapterIndex: 1,
-        progressRatio: 0.4,
-        sourceWindow: 'mini-reader',
-      });
-    });
+    expect(viewport.style.paddingInline).toBe('0px');
+    expect(viewport.style.paddingBlock).toBe('40px');
+    expect(article.style.marginInline).toBe('40px');
+    expect(article.style.columnGap).toBe('80px');
+    expect(article.style.columnCount).toBe('1');
 
-    await waitFor(() => {
-      expect(screen.getByText('石階蜿蜒向上，盡頭是一座古樸樓閣。')).toBeInTheDocument();
-    });
+    // Switch to dual mode with different padding
+    rerender(
+      <ReaderView
+        bookId={txtBook.id}
+        settings={{ ...singleSettings, readingMode: 'dual', pagePadding: 56 }}
+        onUpdateSettings={vi.fn()}
+        onBackToShelf={vi.fn()}
+      />,
+    );
 
-    expect(mockApi.updateProgress).not.toHaveBeenCalled();
+    expect(viewport.style.paddingInline).toBe('0px');
+    expect(viewport.style.paddingBlock).toBe('56px');
+    expect(article.style.marginInline).toBe('56px');
+    expect(article.style.columnGap).toBe('112px');
+    expect(article.style.columnCount).toBe('2');
   });
 
   it('renders a clean recovery state when openBook fails due to missing file', async () => {

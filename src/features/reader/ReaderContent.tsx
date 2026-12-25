@@ -55,6 +55,14 @@ export function ReaderContent({
   const pagedViewportRef = useRef<HTMLDivElement | null>(null);
   const wheelLockRef = useRef<number>(0);
 
+  // Track live reading ratio so typography/mode/resize changes preserve position
+  const currentRatioRef = useRef<number>(initialRatio);
+  const lastJumpKeyRef = useRef<string>('');
+
+  // Suppress onScroll reporting during programmatic scroll jumps to prevent sync feedback loops
+  const programmaticScrollRef = useRef<boolean>(false);
+  const programmaticTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const [pageState, setPageState] = useState<{ currentPage: number; totalPages: number }>({
     currentPage: 0,
     totalPages: 1,
@@ -64,6 +72,27 @@ export function ReaderContent({
   const isDual = settings.readingMode === 'dual';
   const hasPrevChapter = chapter.index > 0;
   const hasNextChapter = chapter.index < totalChapters - 1;
+
+  // Cleanup programmatic scroll timer on unmount
+  useEffect(() => {
+    return () => {
+      if (programmaticTimerRef.current !== null) {
+        clearTimeout(programmaticTimerRef.current);
+        programmaticTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const beginProgrammaticScroll = useCallback(() => {
+    programmaticScrollRef.current = true;
+    if (programmaticTimerRef.current !== null) {
+      clearTimeout(programmaticTimerRef.current);
+    }
+    programmaticTimerRef.current = setTimeout(() => {
+      programmaticScrollRef.current = false;
+      programmaticTimerRef.current = null;
+    }, 120);
+  }, []);
 
   // TXT paragraphs: pure text split on newlines, never mutating or highlighting character names
   const txtParagraphs = useMemo(() => {
@@ -108,17 +137,38 @@ export function ReaderContent({
     if (!el) {
       return;
     }
+
+    const jumpKey = `${chapter.index}:${jumpToken}`;
+    const isExplicitJump = lastJumpKeyRef.current !== jumpKey;
+    if (isExplicitJump) {
+      lastJumpKeyRef.current = jumpKey;
+      currentRatioRef.current = initialRatio;
+    }
+
+    const targetRatio = currentRatioRef.current;
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
-    el.scrollTop = maxScroll > 0 ? Math.round(initialRatio * maxScroll) : 0;
-  }, [chapter.index, jumpToken, initialRatio, isPaginated]);
+
+    beginProgrammaticScroll();
+    el.scrollTop = maxScroll > 0 ? Math.round(targetRatio * maxScroll) : 0;
+  }, [
+    chapter.index,
+    jumpToken,
+    initialRatio,
+    isPaginated,
+    beginProgrammaticScroll,
+  ]);
 
   const handleScrollModeScroll = useCallback(() => {
+    if (programmaticScrollRef.current) {
+      return;
+    }
     const el = scrollContainerRef.current;
     if (!el) {
       return;
     }
     const maxScroll = el.scrollHeight - el.clientHeight;
     const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, el.scrollTop / maxScroll)) : 0;
+    currentRatioRef.current = ratio;
     onProgressChange(ratio);
   }, [onProgressChange]);
 
@@ -164,19 +214,33 @@ export function ReaderContent({
     [onPageMetricsChange],
   );
 
+  const restorePaginatedPosition = useCallback(
+    (useLastPage: boolean) => {
+      const viewport = pagedViewportRef.current;
+      if (!viewport) {
+        return;
+      }
+      const metrics = computePageMetrics(viewport.scrollWidth, viewport.clientWidth, 0);
+      const targetPage = useLastPage
+        ? Math.max(0, metrics.totalPages - 1)
+        : ratioToPage(currentRatioRef.current, metrics.totalPages);
+      syncPageMetrics(targetPage);
+    },
+    [syncPageMetrics],
+  );
+
   useEffect(() => {
     if (!isPaginated) {
       return;
     }
-    const viewport = pagedViewportRef.current;
-    if (!viewport) {
-      return;
+    const jumpKey = `${chapter.index}:${jumpToken}`;
+    const isExplicitJump = lastJumpKeyRef.current !== jumpKey;
+    if (isExplicitJump) {
+      lastJumpKeyRef.current = jumpKey;
+      currentRatioRef.current = landOnLastPage ? 1 : initialRatio;
     }
-    const metrics = computePageMetrics(viewport.scrollWidth, viewport.clientWidth, 0);
-    const targetPage = landOnLastPage
-      ? Math.max(0, metrics.totalPages - 1)
-      : ratioToPage(initialRatio, metrics.totalPages);
-    syncPageMetrics(targetPage);
+
+    restorePaginatedPosition(isExplicitJump && landOnLastPage);
   }, [
     isPaginated,
     chapter.index,
@@ -189,17 +253,32 @@ export function ReaderContent({
     settings.paragraphSpacing,
     settings.pagePadding,
     settings.fontFamily,
-    syncPageMetrics,
+    restorePaginatedPosition,
   ]);
 
+  // Observe viewport size changes (e.g. toggling right-side character panel or resizing window)
   useEffect(() => {
     if (!isPaginated) {
       return;
     }
-    const handleResize = () => syncPageMetrics();
+    const viewport = pagedViewportRef.current;
+    const handleResize = () => restorePaginatedPosition(false);
+
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [isPaginated, syncPageMetrics]);
+
+    let observer: ResizeObserver | null = null;
+    if (viewport && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        restorePaginatedPosition(false);
+      });
+      observer.observe(viewport);
+    }
+
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      observer?.disconnect();
+    };
+  }, [isPaginated, restorePaginatedPosition]);
 
   const goToPage = useCallback(
     (nextPage: number) => {
@@ -230,6 +309,7 @@ export function ReaderContent({
         viewport.clientWidth,
         viewport.scrollLeft,
       );
+      currentRatioRef.current = updated.progressRatio;
       setPageState({
         currentPage: updated.currentPage,
         totalPages: updated.totalPages,
@@ -369,9 +449,10 @@ export function ReaderContent({
     return (
       <div
         ref={scrollContainerRef}
+        data-testid="reader-scroll-container"
         onScroll={handleScrollModeScroll}
         style={{ backgroundColor: theme.bg, color: theme.text }}
-        className="flex-1 overflow-y-auto scroll-smooth"
+        className="flex-1 overflow-y-auto"
       >
         <article
           style={{
@@ -428,8 +509,10 @@ export function ReaderContent({
     );
   }
 
-  // Paginated Mode (single / dual)
-  const columnGap = isDual ? Math.max(48, settings.pagePadding) : 0;
+  // Paginated Mode (single / dual):
+  // viewport has vertical-only padding (paddingInline: 0) while <article> uses
+  // marginInline: P and columnGap: 2*P so every page/spread stride equals viewport.clientWidth exactly.
+  const columnGap = settings.pagePadding * 2;
 
   return (
     <div
@@ -454,15 +537,19 @@ export function ReaderContent({
 
       <div
         ref={pagedViewportRef}
+        data-testid="reader-paged-viewport"
         className="h-full w-full flex-1 overflow-hidden"
         style={{
-          padding: `${settings.pagePadding}px`,
+          paddingBlock: `${settings.pagePadding}px`,
+          paddingInline: '0px',
         }}
       >
         <article
+          data-testid="reader-paged-article"
           style={{
             ...typographyStyle,
             height: '100%',
+            marginInline: `${settings.pagePadding}px`,
             columnCount: isDual ? 2 : 1,
             columnGap: `${columnGap}px`,
             columnFill: 'auto',
