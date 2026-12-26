@@ -319,9 +319,6 @@ describe('MiniReaderWindow', () => {
     fireEvent.click(screen.getByRole('button', { name: /返回主視窗/ }));
     expect(mockApi.focusMainWindow).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: /人物對照/ }));
-    expect(mockApi.openCharacterFloat).toHaveBeenCalledTimes(1);
-
     fireEvent.click(screen.getByRole('button', { name: /關閉/ }));
     expect(mockApi.closeWindow).toHaveBeenCalledWith('mini-reader');
   });

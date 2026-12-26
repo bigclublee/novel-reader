@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { CharacterFloatWindow } from './windows/CharacterFloatWindow';
 import { MainWindow } from './windows/MainWindow';
 import { MiniReaderWindow } from './windows/MiniReaderWindow';
 
 type WindowRoute = 'main' | 'mini-reader' | 'character-float';
 
-function resolveRoute(hash: string): WindowRoute {
+function resolveRouteFromHash(hash: string): WindowRoute {
   const normalized = hash.replace(/^#/, '').trim();
   if (normalized === '/mini-reader' || normalized.startsWith('/mini-reader?')) {
     return 'mini-reader';
@@ -19,14 +20,31 @@ function resolveRoute(hash: string): WindowRoute {
   return 'main';
 }
 
-export default function App() {
-  const [route, setRoute] = useState<WindowRoute>(() =>
-    resolveRoute(typeof window !== 'undefined' ? window.location.hash : ''),
+function resolveInitialRoute(): WindowRoute {
+  if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+    try {
+      const label = getCurrentWindow().label;
+      if (label === 'mini-reader') {
+        return 'mini-reader';
+      }
+      if (label === 'character-float') {
+        return 'character-float';
+      }
+    } catch {
+      // Fallback to hash routing
+    }
+  }
+  return resolveRouteFromHash(
+    typeof window !== 'undefined' ? window.location.hash : '',
   );
+}
+
+export default function App() {
+  const [route, setRoute] = useState<WindowRoute>(resolveInitialRoute);
 
   useEffect(() => {
     const handleHashChange = () => {
-      setRoute(resolveRoute(window.location.hash));
+      setRoute(resolveInitialRoute());
     };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);

@@ -66,6 +66,24 @@ body,
   margin-top: 0.5em;
 }
 
+.epub-content ul,
+.epub-content ol {
+  margin: 0.75em 0;
+  padding-left: 1.5em;
+}
+
+.epub-content li {
+  display: list-item;
+  margin-bottom: 0.35em;
+  line-height: 1.7;
+}
+
+.epub-content nav a {
+  display: block;
+  padding: 0.2em 0;
+  text-decoration: none;
+}
+
 .epub-content a {
   text-decoration: underline;
   text-underline-offset: 2px;

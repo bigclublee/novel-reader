@@ -22,6 +22,7 @@ const mockApi = vi.hoisted(() => ({
   listBookmarks: vi.fn<(bookId: string) => Promise<Bookmark[]>>(),
   addBookmark: vi.fn(),
   deleteBookmark: vi.fn<(bookmarkId: string) => Promise<void>>(),
+  listCharacters: vi.fn(),
   openMiniReader: vi.fn<(minimizeMain?: boolean | null) => Promise<void>>(),
   openCharacterFloat: vi.fn<() => Promise<void>>(),
 }));
@@ -38,12 +39,16 @@ const mockOnProgressUpdated = vi.hoisted(() =>
     return mockUnlisten;
   }),
 );
+const mockOnCharactersUpdated = vi.hoisted(() =>
+  vi.fn(async () => () => {}),
+);
 
 vi.mock('../../../lib/tauri', () => ({
   api: mockApi,
   toAssetUrl: mockToAssetUrl,
   onAppEvent: {
     progressUpdated: mockOnProgressUpdated,
+    charactersUpdated: mockOnCharactersUpdated,
   },
 }));
 
@@ -125,6 +130,7 @@ describe('ReaderView', () => {
       createdAt: 1700010000,
     }));
     mockApi.deleteBookmark.mockResolvedValue();
+    mockApi.listCharacters.mockResolvedValue([]);
     mockApi.openMiniReader.mockResolvedValue();
     mockApi.openCharacterFloat.mockResolvedValue();
   });
@@ -181,7 +187,7 @@ describe('ReaderView', () => {
     );
   });
 
-  it('opens TOC/Bookmark drawer, jumps to another chapter, and adds a bookmark via api.addBookmark', async () => {
+  it('shows three-column layout by default, jumps to another chapter in left sidebar, and adds a bookmark via api.addBookmark', async () => {
     render(
       <ReaderView
         bookId={txtBook.id}
@@ -195,25 +201,21 @@ describe('ReaderView', () => {
       expect(screen.getByText('晨霧未散，林清風站在山谷入口。')).toBeInTheDocument();
     });
 
-    // Open TOC / Bookmark drawer
-    fireEvent.click(screen.getByRole('button', { name: /目錄／書籤/ }));
-
-    const drawer = screen.getByRole('dialog', { name: '目錄與書籤' });
-    fireEvent.click(within(drawer).getByRole('button', { name: /第二章 霧中樓閣/ }));
+    // Left chapter sidebar is open by default
+    const sidebar = screen.getByLabelText('作品章節與書籤');
+    fireEvent.click(within(sidebar).getByRole('button', { name: /第二章 霧中樓閣/ }));
 
     await waitFor(() => {
       expect(mockApi.getChapterContent).toHaveBeenCalledWith(txtBook.id, 1);
       expect(screen.getByText('石階蜿蜒向上，盡頭是一座古樸樓閣。')).toBeInTheDocument();
     });
 
-    // Re-open drawer, switch to bookmarks tab, and add a bookmark
-    fireEvent.click(screen.getByRole('button', { name: /目錄／書籤/ }));
-    const drawerAfterJump = screen.getByRole('dialog', { name: '目錄與書籤' });
-    fireEvent.click(within(drawerAfterJump).getByRole('tab', { name: '我的書籤' }));
+    // Switch to bookmarks tab in persistent left sidebar and add a bookmark
+    fireEvent.click(within(sidebar).getByRole('tab', { name: /我的書籤/ }));
 
-    const noteInput = within(drawerAfterJump).getByPlaceholderText(/書籤備註/);
+    const noteInput = within(sidebar).getByPlaceholderText(/書籤備註/);
     fireEvent.change(noteInput, { target: { value: '樓閣伏筆' } });
-    fireEvent.click(within(drawerAfterJump).getByRole('button', { name: '新增書籤' }));
+    fireEvent.click(within(sidebar).getByRole('button', { name: '新增書籤' }));
 
     await waitFor(() => {
       expect(mockApi.addBookmark).toHaveBeenCalledWith(
@@ -224,11 +226,11 @@ describe('ReaderView', () => {
           note: '樓閣伏筆',
         }),
       );
-      expect(within(drawerAfterJump).getByText('樓閣伏筆')).toBeInTheDocument();
+      expect(within(sidebar).getByText('樓閣伏筆')).toBeInTheDocument();
     });
   });
 
-  it('toggles character panel slot on pressing C and triggers floating windows from toolbar buttons', async () => {
+  it('shows character panel by default, toggles on pressing C, and triggers floating windows from toolbar buttons', async () => {
     const renderCharacterPanel = vi.fn(({ bookId, onClose, onPopOut }) => (
       <div data-testid="character-panel-slot">
         <span>人物對照內容：{bookId}</span>
@@ -255,23 +257,22 @@ describe('ReaderView', () => {
       expect(screen.getByText('晨霧未散，林清風站在山谷入口。')).toBeInTheDocument();
     });
 
-    expect(screen.queryByTestId('character-panel-slot')).not.toBeInTheDocument();
-
-    // Press 'c' to toggle open
-    fireEvent.keyDown(window, { key: 'c' });
+    // Right character column is open by default in 3-column layout
     expect(screen.getByTestId('character-panel-slot')).toBeInTheDocument();
     expect(screen.getByText(`人物對照內容：${txtBook.id}`)).toBeInTheDocument();
 
-    // Press 'C' again to toggle closed
-    fireEvent.keyDown(window, { key: 'C' });
+    // Press 'c' to toggle closed
+    fireEvent.keyDown(window, { key: 'c' });
     expect(screen.queryByTestId('character-panel-slot')).not.toBeInTheDocument();
 
-    // Click floating window buttons
+    // Press 'C' again to toggle back open
+    fireEvent.keyDown(window, { key: 'C' });
+    expect(screen.getByTestId('character-panel-slot')).toBeInTheDocument();
+
+    // Click mini floating window button (character float button removed per 3-column layout)
     fireEvent.click(screen.getByRole('button', { name: /迷你懸浮窗/ }));
     expect(mockApi.openMiniReader).toHaveBeenCalledWith(false);
-
-    fireEvent.click(screen.getByRole('button', { name: /人物懸浮窗/ }));
-    expect(mockApi.openCharacterFloat).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /人物懸浮窗/ })).not.toBeInTheDocument();
   });
 
   it('renders hydrated EPUB HTML and opens ImageLightbox when clicking an EPUB illustration', async () => {
@@ -388,9 +389,11 @@ describe('ReaderView', () => {
       expect(screen.getByTestId('reader-paged-viewport')).toBeInTheDocument();
     });
 
+    const card = screen.getByTestId('reader-paged-card');
     const viewport = screen.getByTestId('reader-paged-viewport');
     const article = screen.getByTestId('reader-paged-article');
 
+    expect(card.style.maxWidth).toBe(`${singleSettings.maxWidth}px`);
     expect(viewport.style.paddingInline).toBe('0px');
     expect(viewport.style.paddingBlock).toBe('40px');
     expect(article.style.marginInline).toBe('40px');

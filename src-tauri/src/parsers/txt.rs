@@ -15,7 +15,7 @@ fn chapter_heading_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         RegexBuilder::new(
-            r"^\s*(第[零一二三四五六七八九十百千萬兩0-9]+[章回節卷集部篇話].*|序章.*|楔子.*|尾聲.*|番外.*|後記.*|前言.*|Chapter\s+\d+.*)$",
+            r"^\s*(第[零〇○一二三四五六七八九十百千萬万兩两0-9０-９]+[章回節节卷集部篇話话幕折].*|序章.*|楔子.*|尾聲.*|尾声.*|番外.*|後記.*|后记.*|前言.*|Chapter\s+\d+.*)$",
         )
         .case_insensitive(true)
         .build()

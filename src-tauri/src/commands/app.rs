@@ -36,7 +36,7 @@ pub fn get_active_book_id(state: State<'_, AppState>) -> Result<Option<String>, 
 }
 
 #[tauri::command]
-pub fn open_mini_reader(
+pub async fn open_mini_reader(
     app: AppHandle,
     state: State<'_, AppState>,
     minimize_main: Option<bool>,
@@ -58,7 +58,10 @@ pub fn open_mini_reader(
 }
 
 #[tauri::command]
-pub fn open_character_float(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
+pub async fn open_character_float(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
     let settings = {
         let db = state.lock_db()?;
         db.get_settings()?
@@ -68,15 +71,17 @@ pub fn open_character_float(app: AppHandle, state: State<'_, AppState>) -> Resul
 }
 
 #[tauri::command]
-pub fn close_window(app: AppHandle, label: String) -> Result<(), AppError> {
+pub async fn close_window(app: AppHandle, label: String) -> Result<(), AppError> {
     if let Some(win) = app.get_webview_window(&label) {
-        win.close().map_err(|e| AppError::Other(e.to_string()))?;
+        if win.close().is_err() {
+            win.destroy().map_err(|e| AppError::Other(e.to_string()))?;
+        }
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn focus_main_window(app: AppHandle) -> Result<(), AppError> {
+pub async fn focus_main_window(app: AppHandle) -> Result<(), AppError> {
     if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = win.unminimize();
         win.show().map_err(|e| AppError::Other(e.to_string()))?;
@@ -87,7 +92,7 @@ pub fn focus_main_window(app: AppHandle) -> Result<(), AppError> {
 }
 
 #[tauri::command]
-pub fn set_window_always_on_top(
+pub async fn set_window_always_on_top(
     app: AppHandle,
     state: State<'_, AppState>,
     label: String,

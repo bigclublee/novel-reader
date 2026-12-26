@@ -767,6 +767,8 @@ fn sanitize_epub_html(html: &str) -> String {
         "th",
         "sup",
         "sub",
+        "nav",
+        "a",
     ]
     .into_iter()
     .collect();

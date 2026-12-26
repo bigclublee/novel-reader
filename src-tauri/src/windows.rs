@@ -144,17 +144,24 @@ fn open_or_focus_floating(
 }
 
 pub fn open_or_focus_mini_reader(app: &AppHandle, settings: &AppSettings) -> Result<(), AppError> {
+    let default_w = settings.max_width.clamp(560, 960);
+    let default_h = 740;
+    // Upgrade legacy tiny v1 mini-reader bounds (460x320) to match main reading page size
+    let effective_bounds = settings.mini_bounds.as_ref().filter(|b| {
+        !(b.width <= 480 && b.height <= 360)
+    });
+
     open_or_focus_floating(
         app,
         MINI_READER_LABEL,
-        "index.html#/mini-reader",
+        "index.html",
         "迷你閱讀窗",
         settings.mini_always_on_top,
-        280,
-        180,
-        460,
-        320,
-        settings.mini_bounds.as_ref(),
+        420,
+        480,
+        default_w,
+        default_h,
+        effective_bounds,
     )
 }
 
@@ -165,7 +172,7 @@ pub fn open_or_focus_character_float(
     open_or_focus_floating(
         app,
         CHARACTER_FLOAT_LABEL,
-        "index.html#/character-float",
+        "index.html",
         "人物對照",
         settings.char_float_always_on_top,
         280,

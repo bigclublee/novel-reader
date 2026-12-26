@@ -6,11 +6,14 @@ import {
   Home,
   Pin,
   PinOff,
-  Users,
   X,
 } from 'lucide-react';
 import { ImageLightbox } from '../features/reader/ImageLightbox';
-import { hydrateEpubHtml } from '../lib/pagination';
+import {
+  computePageMetrics,
+  hydrateEpubHtml,
+  ratioToPage,
+} from '../lib/pagination';
 import { api, onAppEvent, toAssetUrl } from '../lib/tauri';
 import { getTheme, hexToRgba } from '../lib/themes';
 import {
@@ -22,8 +25,8 @@ import {
 } from '../types/models';
 
 const WINDOW_LABEL = 'mini-reader';
-const MIN_MINI_FONT_SIZE = 12;
-const MAX_MINI_FONT_SIZE = 28;
+const MIN_FONT_SIZE = 12;
+const MAX_FONT_SIZE = 36;
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
@@ -48,14 +51,20 @@ export function MiniReaderWindow() {
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isHovered, setIsHovered] = useState<boolean>(false);
+  const [pageState, setPageState] = useState<{
+    currentPage: number;
+    totalPages: number;
+  }>({ currentPage: 0, totalPages: 1 });
+  const [jumpToken, setJumpToken] = useState<number>(0);
+  const [landOnLastPage, setLandOnLastPage] = useState<boolean>(false);
   const [lightboxImage, setLightboxImage] = useState<{
     src: string;
     caption?: string;
   } | null>(null);
 
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const programmaticScrollRef = useRef<boolean>(false);
-  const programmaticTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pagedViewportRef = useRef<HTMLDivElement | null>(null);
+  const wheelLockRef = useRef<number>(0);
+  const currentRatioRef = useRef<number>(0);
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const opacitySaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -66,31 +75,6 @@ export function MiniReaderWindow() {
   activeBookIdRef.current = activeBookId;
   currentChapterRef.current = currentChapter;
   settingsRef.current = settings;
-
-  const beginProgrammaticScroll = useCallback(() => {
-    programmaticScrollRef.current = true;
-    if (programmaticTimerRef.current !== null) {
-      clearTimeout(programmaticTimerRef.current);
-    }
-    programmaticTimerRef.current = setTimeout(() => {
-      programmaticScrollRef.current = false;
-      programmaticTimerRef.current = null;
-    }, 120);
-  }, []);
-
-  const applyScrollRatio = useCallback(
-    (ratio: number) => {
-      const el = scrollContainerRef.current;
-      if (!el) {
-        return;
-      }
-      const clamped = Math.min(1, Math.max(0, ratio));
-      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
-      beginProgrammaticScroll();
-      el.scrollTop = maxScroll > 0 ? Math.round(clamped * maxScroll) : 0;
-    },
-    [beginProgrammaticScroll],
-  );
 
   const clearPendingProgressSave = useCallback(() => {
     if (progressTimerRef.current !== null) {
@@ -117,31 +101,79 @@ export function MiniReaderWindow() {
   useEffect(() => {
     return () => {
       clearPendingProgressSave();
-      if (programmaticTimerRef.current !== null) {
-        clearTimeout(programmaticTimerRef.current);
-      }
       if (opacitySaveTimerRef.current !== null) {
         clearTimeout(opacitySaveTimerRef.current);
       }
     };
   }, [clearPendingProgressSave]);
 
+  const syncPageMetrics = useCallback((targetPage?: number) => {
+    const viewport = pagedViewportRef.current;
+    if (!viewport) {
+      return;
+    }
+    const metrics = computePageMetrics(
+      viewport.scrollWidth,
+      viewport.clientWidth,
+      viewport.scrollLeft,
+    );
+    if (targetPage !== undefined) {
+      const clamped = Math.min(metrics.totalPages - 1, Math.max(0, targetPage));
+      viewport.scrollLeft = clamped * viewport.clientWidth;
+      const nextMetrics = computePageMetrics(
+        viewport.scrollWidth,
+        viewport.clientWidth,
+        viewport.scrollLeft,
+      );
+      setPageState({
+        currentPage: nextMetrics.currentPage,
+        totalPages: nextMetrics.totalPages,
+      });
+      return;
+    }
+    setPageState({
+      currentPage: metrics.currentPage,
+      totalPages: metrics.totalPages,
+    });
+  }, []);
+
+  const restorePaginatedPosition = useCallback(
+    (useLastPage: boolean) => {
+      const viewport = pagedViewportRef.current;
+      if (!viewport) {
+        return;
+      }
+      const metrics = computePageMetrics(
+        viewport.scrollWidth,
+        viewport.clientWidth,
+        0,
+      );
+      const targetPage = useLastPage
+        ? Math.max(0, metrics.totalPages - 1)
+        : ratioToPage(currentRatioRef.current, metrics.totalPages);
+      syncPageMetrics(targetPage);
+    },
+    [syncPageMetrics],
+  );
+
   const loadChapter = useCallback(
     async (
       bookId: string,
       chapterIndex: number,
       ratio = 0,
-      opts?: { skipSave?: boolean },
+      opts?: { landOnLast?: boolean; skipSave?: boolean },
     ) => {
       const content = await api.getChapterContent(bookId, chapterIndex);
+      currentRatioRef.current = opts?.landOnLast ? 1 : ratio;
       setChapter(content);
       setCurrentChapter(content.index);
-      requestAnimationFrame(() => applyScrollRatio(ratio));
+      setLandOnLastPage(Boolean(opts?.landOnLast));
+      setJumpToken((prev) => prev + 1);
       if (!opts?.skipSave) {
-        scheduleProgressSave(bookId, content.index, ratio);
+        scheduleProgressSave(bookId, content.index, opts?.landOnLast ? 1 : ratio);
       }
     },
-    [applyScrollRatio, scheduleProgressSave],
+    [scheduleProgressSave],
   );
 
   // Initial settings + active book id load
@@ -210,11 +242,13 @@ export function MiniReaderWindow() {
         if (cancelled) {
           return;
         }
+        currentRatioRef.current = bookData.progressRatio;
         setBook(bookData);
         setChapters(chapterList);
         setChapter(chapterData);
         setCurrentChapter(chapterData.index);
-        requestAnimationFrame(() => applyScrollRatio(bookData.progressRatio));
+        setLandOnLastPage(false);
+        setJumpToken((prev) => prev + 1);
       } catch (err) {
         if (!cancelled) {
           setErrorMessage(
@@ -232,7 +266,45 @@ export function MiniReaderWindow() {
     return () => {
       cancelled = true;
     };
-  }, [activeBookId, applyScrollRatio, clearPendingProgressSave]);
+  }, [activeBookId, clearPendingProgressSave]);
+
+  // Restore paginated page index when chapter, jumpToken, or typography changes
+  useEffect(() => {
+    if (!chapter) {
+      return;
+    }
+    restorePaginatedPosition(landOnLastPage);
+  }, [
+    chapter,
+    jumpToken,
+    landOnLastPage,
+    settings.fontSize,
+    settings.lineHeight,
+    settings.paragraphSpacing,
+    settings.pagePadding,
+    settings.fontFamily,
+    restorePaginatedPosition,
+  ]);
+
+  // Recalculate pages on window resize
+  useEffect(() => {
+    const viewport = pagedViewportRef.current;
+    const handleResize = () => restorePaginatedPosition(false);
+    window.addEventListener('resize', handleResize);
+
+    let observer: ResizeObserver | null = null;
+    if (viewport && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        restorePaginatedPosition(false);
+      });
+      observer.observe(viewport);
+    }
+
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      observer?.disconnect();
+    };
+  }, [restorePaginatedPosition, chapter]);
 
   // Cross-window event subscriptions
   useEffect(() => {
@@ -282,7 +354,9 @@ export function MiniReaderWindow() {
             { skipSave: true },
           ).catch(() => {});
         } else {
-          applyScrollRatio(payload.progressRatio);
+          currentRatioRef.current = payload.progressRatio;
+          setLandOnLastPage(false);
+          setJumpToken((prev) => prev + 1);
         }
       }),
     );
@@ -301,7 +375,7 @@ export function MiniReaderWindow() {
         fn();
       }
     };
-  }, [applyScrollRatio, clearPendingProgressSave, loadChapter]);
+  }, [clearPendingProgressSave, loadChapter]);
 
   // Window bounds persistence in Tauri runtime (debounced 400ms)
   useEffect(() => {
@@ -377,21 +451,93 @@ export function MiniReaderWindow() {
   const hasPrevChapter = currentChapter > 0;
   const hasNextChapter = currentChapter < totalChapters - 1;
 
-  const handlePrevChapter = useCallback(() => {
-    if (!activeBookId || !hasPrevChapter) {
-      return;
-    }
-    void loadChapter(activeBookId, currentChapter - 1, 0);
-  }, [activeBookId, currentChapter, hasPrevChapter, loadChapter]);
+  const handlePrevChapter = useCallback(
+    (landOnLast = false) => {
+      if (!activeBookId || !hasPrevChapter) {
+        return;
+      }
+      void loadChapter(activeBookId, currentChapter - 1, landOnLast ? 1 : 0, {
+        landOnLast,
+      });
+    },
+    [activeBookId, currentChapter, hasPrevChapter, loadChapter],
+  );
 
   const handleNextChapter = useCallback(() => {
     if (!activeBookId || !hasNextChapter) {
       return;
     }
-    void loadChapter(activeBookId, currentChapter + 1, 0);
+    void loadChapter(activeBookId, currentChapter + 1, 0, {
+      landOnLast: false,
+    });
   }, [activeBookId, currentChapter, hasNextChapter, loadChapter]);
 
-  // Keyboard reading navigation
+  const goToPage = useCallback(
+    (nextPage: number) => {
+      const viewport = pagedViewportRef.current;
+      if (!viewport || !activeBookIdRef.current) {
+        return;
+      }
+      const metrics = computePageMetrics(
+        viewport.scrollWidth,
+        viewport.clientWidth,
+        viewport.scrollLeft,
+      );
+      if (nextPage < 0) {
+        if (hasPrevChapter) {
+          handlePrevChapter(true);
+        }
+        return;
+      }
+      if (nextPage >= metrics.totalPages) {
+        if (hasNextChapter) {
+          handleNextChapter();
+        }
+        return;
+      }
+      viewport.scrollLeft = nextPage * viewport.clientWidth;
+      const updated = computePageMetrics(
+        viewport.scrollWidth,
+        viewport.clientWidth,
+        viewport.scrollLeft,
+      );
+      currentRatioRef.current = updated.progressRatio;
+      setLandOnLastPage(false);
+      setPageState({
+        currentPage: updated.currentPage,
+        totalPages: updated.totalPages,
+      });
+      scheduleProgressSave(
+        activeBookIdRef.current,
+        currentChapterRef.current,
+        updated.progressRatio,
+      );
+    },
+    [hasPrevChapter, hasNextChapter, handlePrevChapter, handleNextChapter, scheduleProgressSave],
+  );
+
+  const goPrevPage = useCallback(() => {
+    goToPage(pageState.currentPage - 1);
+  }, [goToPage, pageState.currentPage]);
+
+  const goNextPage = useCallback(() => {
+    goToPage(pageState.currentPage + 1);
+  }, [goToPage, pageState.currentPage]);
+
+  const handleClose = useCallback(() => {
+    void api.closeWindow(WINDOW_LABEL).catch(async () => {
+      if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+        try {
+          const { getCurrentWindow } = await import('@tauri-apps/api/window');
+          await getCurrentWindow().close();
+        } catch {
+          // Ignore close errors
+        }
+      }
+    });
+  }, []);
+
+  // Keyboard horizontal page navigation + Escape to close
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -400,55 +546,23 @@ export function MiniReaderWindow() {
       if (isEditableElement(event.target)) {
         return;
       }
-      const el = scrollContainerRef.current;
+      if (event.key === 'Escape' && !lightboxImage) {
+        event.preventDefault();
+        handleClose();
+        return;
+      }
       if (event.key === 'ArrowLeft') {
         event.preventDefault();
-        handlePrevChapter();
-      } else if (event.key === 'ArrowRight') {
+        goPrevPage();
+      } else if (event.key === 'ArrowRight' || event.key === ' ') {
         event.preventDefault();
-        handleNextChapter();
-      } else if (el && event.key === 'ArrowUp') {
-        event.preventDefault();
-        el.scrollBy({ top: -64, behavior: 'smooth' });
-      } else if (el && event.key === 'ArrowDown') {
-        event.preventDefault();
-        el.scrollBy({ top: 64, behavior: 'smooth' });
-      } else if (el && event.key === 'PageUp') {
-        event.preventDefault();
-        el.scrollBy({
-          top: -Math.max(120, Math.round(el.clientHeight * 0.85)),
-          behavior: 'smooth',
-        });
-      } else if (el && (event.key === 'PageDown' || event.key === ' ')) {
-        event.preventDefault();
-        el.scrollBy({
-          top: Math.max(120, Math.round(el.clientHeight * 0.85)),
-          behavior: 'smooth',
-        });
+        goNextPage();
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handlePrevChapter, handleNextChapter]);
-
-  const handleScroll = useCallback(() => {
-    if (programmaticScrollRef.current || !activeBookIdRef.current) {
-      return;
-    }
-    const el = scrollContainerRef.current;
-    if (!el) {
-      return;
-    }
-    const maxScroll = el.scrollHeight - el.clientHeight;
-    const ratio =
-      maxScroll > 0 ? Math.min(1, Math.max(0, el.scrollTop / maxScroll)) : 0;
-    scheduleProgressSave(
-      activeBookIdRef.current,
-      currentChapterRef.current,
-      ratio,
-    );
-  }, [scheduleProgressSave]);
+  }, [handleClose, goPrevPage, goNextPage, lightboxImage]);
 
   const handleToggleAlwaysOnTop = useCallback(() => {
     const nextPinned = !settingsRef.current.miniAlwaysOnTop;
@@ -471,37 +585,62 @@ export function MiniReaderWindow() {
 
   const handleAdjustFontSize = useCallback((delta: number) => {
     const nextSize = Math.min(
-      MAX_MINI_FONT_SIZE,
-      Math.max(MIN_MINI_FONT_SIZE, settingsRef.current.miniFontSize + delta),
+      MAX_FONT_SIZE,
+      Math.max(MIN_FONT_SIZE, settingsRef.current.fontSize + delta),
     );
-    if (nextSize === settingsRef.current.miniFontSize) {
+    if (nextSize === settingsRef.current.fontSize) {
       return;
     }
-    const next: AppSettings = { ...settingsRef.current, miniFontSize: nextSize };
+    const next: AppSettings = { ...settingsRef.current, fontSize: nextSize };
     setSettings(next);
     void api.saveSettings(next).catch(() => {});
   }, []);
 
-  // Pure TXT paragraphs (never highlight character names)
+  // Pure TXT paragraphs (deduplicating repeated chapter title)
   const txtParagraphs = useMemo(() => {
     if (!chapter || chapter.format !== 'txt') {
       return [];
     }
-    return chapter.content
+    const paragraphs = chapter.content
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
+    const normalizedTitle = chapter.title.trim();
+    if (
+      normalizedTitle.length > 0 &&
+      paragraphs.length > 1 &&
+      paragraphs[0] === normalizedTitle
+    ) {
+      return paragraphs.slice(1);
+    }
+    return paragraphs;
   }, [chapter]);
 
-  // Hydrated EPUB HTML
+  // Hydrated EPUB HTML (deduplicating repeated leading chapter heading)
   const hydratedHtml = useMemo(() => {
     if (!chapter || chapter.format !== 'epub') {
       return '';
     }
-    return hydrateEpubHtml(
+    let html = hydrateEpubHtml(
       chapter.content,
       (localPath) => toAssetUrl(localPath) ?? '',
     );
+    const normalizedTitle = chapter.title.trim();
+    if (normalizedTitle.length > 0) {
+      const leadingHeadingMatch = html.match(
+        /^\s*<(h[1-4]|p|div)\b[^>]*>([\s\S]*?)<\/\1>\s*/i,
+      );
+      if (leadingHeadingMatch) {
+        const innerText = leadingHeadingMatch[2]
+          .replace(/<[^>]+>/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (innerText === normalizedTitle) {
+          html = html.slice(leadingHeadingMatch[0].length);
+        }
+      }
+    }
+    return html;
   }, [chapter]);
 
   const handleContentClick = useCallback(
@@ -521,9 +660,65 @@ export function MiniReaderWindow() {
     [],
   );
 
+  const handlePagedClick = useCallback(
+    (event: React.MouseEvent<HTMLElement>) => {
+      const target = event.target as HTMLElement | null;
+      if (target instanceof HTMLImageElement) {
+        handleContentClick(event);
+        return;
+      }
+      if (target?.closest('button, a, input, textarea, select')) {
+        return;
+      }
+      const selection = window.getSelection?.();
+      if (selection && selection.toString().trim().length > 0) {
+        return;
+      }
+      const rect = event.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0) {
+        return;
+      }
+      const relativeX = (event.clientX - rect.left) / rect.width;
+      if (relativeX <= 0.25) {
+        goPrevPage();
+      } else if (relativeX >= 0.75) {
+        goNextPage();
+      }
+    },
+    [goPrevPage, goNextPage, handleContentClick],
+  );
+
+  // Horizontal trackpad/wheel swipe only (no vertical wheel mis-triggers)
+  const handlePagedWheel = useCallback(
+    (event: React.WheelEvent<HTMLElement>) => {
+      if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) {
+        return;
+      }
+      if (Math.abs(event.deltaX) < 24) {
+        return;
+      }
+      const now = Date.now();
+      if (now - wheelLockRef.current < 220) {
+        return;
+      }
+      wheelLockRef.current = now;
+      if (event.deltaX > 0) {
+        goNextPage();
+      } else {
+        goPrevPage();
+      }
+    },
+    [goNextPage, goPrevPage],
+  );
+
   const theme = getTheme(settings.theme);
   const bgRgba = hexToRgba(theme.bgRgb, settings.miniOpacity);
   const showControls = isHovered || !activeBookId || loading || Boolean(errorMessage);
+  const pagePadding = settings.pagePadding;
+  const columnGap = pagePadding * 2;
+  const hasPrevPageOrChapter = pageState.currentPage > 0 || hasPrevChapter;
+  const hasNextPageOrChapter =
+    pageState.currentPage < pageState.totalPages - 1 || hasNextChapter;
 
   return (
     <div
@@ -537,17 +732,16 @@ export function MiniReaderWindow() {
       }}
       className="flex h-screen w-screen flex-col overflow-hidden rounded-xl border shadow-xl select-text"
     >
-      {/* Top Drag & Hover-Reveal Control Bar */}
+      {/* Top Drag & Control Bar */}
       <header
-        data-tauri-drag-region
         style={{ borderColor: theme.border }}
         className={`flex h-9 shrink-0 items-center justify-between gap-2 border-b px-2.5 text-xs transition-opacity duration-150 ${
-          showControls ? 'opacity-100' : 'opacity-15 hover:opacity-100'
+          showControls ? 'opacity-100' : 'opacity-80 hover:opacity-100'
         }`}
       >
         <div
           data-tauri-drag-region
-          className="flex min-w-0 flex-1 items-center gap-1.5 select-none"
+          className="flex h-full min-w-0 flex-1 cursor-move items-center gap-1.5 select-none"
         >
           <GripHorizontal
             data-tauri-drag-region
@@ -604,7 +798,7 @@ export function MiniReaderWindow() {
           <button
             type="button"
             onClick={() => handleAdjustFontSize(-1)}
-            disabled={settings.miniFontSize <= MIN_MINI_FONT_SIZE}
+            disabled={settings.fontSize <= MIN_FONT_SIZE}
             aria-label="縮小字體"
             title="縮小字體"
             className="rounded px-1.5 py-0.5 text-[11px] font-medium opacity-80 transition hover:bg-current/10 hover:opacity-100 disabled:opacity-35"
@@ -614,22 +808,12 @@ export function MiniReaderWindow() {
           <button
             type="button"
             onClick={() => handleAdjustFontSize(1)}
-            disabled={settings.miniFontSize >= MAX_MINI_FONT_SIZE}
+            disabled={settings.fontSize >= MAX_FONT_SIZE}
             aria-label="放大字體"
             title="放大字體"
             className="rounded px-1.5 py-0.5 text-[11px] font-medium opacity-80 transition hover:bg-current/10 hover:opacity-100 disabled:opacity-35"
           >
             A+
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void api.openCharacterFloat()}
-            aria-label="開啟人物對照"
-            title="開啟人物對照懸浮窗"
-            className="inline-flex items-center justify-center rounded p-1 opacity-80 transition hover:bg-current/10 hover:opacity-100"
-          >
-            <Users className="h-3.5 w-3.5" />
           </button>
 
           <button
@@ -644,21 +828,21 @@ export function MiniReaderWindow() {
 
           <button
             type="button"
-            onClick={() => void api.closeWindow(WINDOW_LABEL)}
+            onClick={handleClose}
             aria-label="關閉迷你視窗"
-            title="關閉迷你視窗"
-            className="inline-flex items-center justify-center rounded p-1 opacity-80 transition hover:bg-rose-500/20 hover:opacity-100"
+            title="關閉迷你視窗 (Esc)"
+            className="inline-flex items-center justify-center rounded p-1 opacity-85 transition hover:bg-rose-500/20 hover:text-rose-500 hover:opacity-100"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       </header>
 
-      {/* Reading Area */}
+      {/* Horizontal Paginated Reading Area (matches main single-page layout) */}
       <main
-        ref={scrollContainerRef}
-        onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-y-auto px-4 py-3"
+        className="relative min-h-0 flex-1 overflow-hidden"
+        onClick={handlePagedClick}
+        onWheel={handlePagedWheel}
       >
         {loading ? (
           <div
@@ -694,75 +878,121 @@ export function MiniReaderWindow() {
             </button>
           </div>
         ) : chapter ? (
-          <article
+          <div
+            ref={pagedViewportRef}
+            data-testid="mini-paged-viewport"
+            className="h-full w-full overflow-hidden"
             style={{
-              fontFamily: settings.fontFamily,
-              fontSize: `${settings.miniFontSize}px`,
-              lineHeight: settings.lineHeight,
-              color: theme.text,
-              writingMode: 'horizontal-tb',
-              ['--reader-paragraph-spacing' as string]: `${Math.max(8, Math.round(settings.paragraphSpacing * 0.8))}px`,
+              paddingBlock: `${pagePadding}px`,
+              paddingInline: '0px',
             }}
           >
-            <h1 className="mb-3 text-base font-semibold tracking-tight">
-              {chapter.title}
-            </h1>
-            {chapter.format === 'epub' ? (
-              <div
-                className="epub-content"
-                onClick={handleContentClick}
-                dangerouslySetInnerHTML={{ __html: hydratedHtml }}
-              />
-            ) : (
-              <div>
-                {txtParagraphs.map((paragraph, idx) => (
-                  <p
-                    key={idx}
-                    style={{
-                      textIndent: '2em',
-                      marginBottom: `${Math.max(8, Math.round(settings.paragraphSpacing * 0.8))}px`,
-                    }}
-                  >
-                    {paragraph}
-                  </p>
-                ))}
-              </div>
-            )}
-          </article>
+            <article
+              data-testid="mini-paged-article"
+              style={{
+                fontFamily: settings.fontFamily,
+                fontSize: `${settings.fontSize}px`,
+                lineHeight: settings.lineHeight,
+                color: theme.text,
+                writingMode: 'horizontal-tb',
+                height: '100%',
+                marginInline: `${pagePadding}px`,
+                columnCount: 1,
+                columnGap: `${columnGap}px`,
+                columnFill: 'auto',
+                ['--reader-paragraph-spacing' as string]: `${settings.paragraphSpacing}px`,
+              }}
+            >
+              <header
+                style={{ borderColor: theme.border }}
+                className="mb-4 break-after-avoid border-b pb-3"
+              >
+                <h1 className="text-xl font-semibold tracking-tight">
+                  {chapter.title}
+                </h1>
+              </header>
+              {chapter.format === 'epub' ? (
+                <div
+                  className="epub-content"
+                  onClick={handleContentClick}
+                  dangerouslySetInnerHTML={{ __html: hydratedHtml }}
+                />
+              ) : (
+                <div>
+                  {txtParagraphs.map((paragraph, idx) => (
+                    <p
+                      key={idx}
+                      style={{
+                        textIndent: '2em',
+                        marginBottom: `${settings.paragraphSpacing}px`,
+                      }}
+                    >
+                      {paragraph}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </article>
+          </div>
         ) : null}
       </main>
 
-      {/* Bottom Hover Chapter Bar */}
+      {/* Bottom Page & Chapter Controls */}
       {activeBookId && chapter && (
         <footer
           style={{ borderColor: theme.border, color: theme.mutedText }}
-          className={`flex h-8 shrink-0 items-center justify-between border-t px-3 text-[11px] transition-opacity duration-150 ${
-            showControls ? 'opacity-100' : 'opacity-15 hover:opacity-100'
+          className={`flex h-9 shrink-0 items-center justify-between gap-2 border-t px-3 text-[11px] transition-opacity duration-150 ${
+            showControls ? 'opacity-100' : 'opacity-80 hover:opacity-100'
           }`}
         >
-          <span>
-            第 {currentChapter + 1} / {totalChapters} 章
-          </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2 tabular-nums">
+            <span>
+              第 {currentChapter + 1} / {totalChapters} 章
+            </span>
+            <span>
+              第 {pageState.currentPage + 1} / {pageState.totalPages} 頁
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              disabled={!hasPrevChapter}
-              onClick={handlePrevChapter}
+              disabled={!hasPrevPageOrChapter}
+              onClick={goPrevPage}
               style={{ color: theme.text }}
               className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 transition hover:bg-current/10 disabled:cursor-not-allowed disabled:opacity-35"
             >
               <ChevronLeft className="h-3 w-3" />
-              <span>上一章</span>
+              <span>上一頁</span>
+            </button>
+            <button
+              type="button"
+              disabled={!hasNextPageOrChapter}
+              onClick={goNextPage}
+              style={{ color: theme.text }}
+              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 transition hover:bg-current/10 disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <span>下一頁</span>
+              <ChevronRight className="h-3 w-3" />
+            </button>
+            <span className="mx-0.5 opacity-30">|</span>
+            <button
+              type="button"
+              disabled={!hasPrevChapter}
+              onClick={() => handlePrevChapter(false)}
+              style={{ color: theme.text }}
+              className="rounded px-1.5 py-0.5 transition hover:bg-current/10 disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              上一章
             </button>
             <button
               type="button"
               disabled={!hasNextChapter}
               onClick={handleNextChapter}
               style={{ color: theme.text }}
-              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 transition hover:bg-current/10 disabled:cursor-not-allowed disabled:opacity-35"
+              className="rounded px-1.5 py-0.5 transition hover:bg-current/10 disabled:cursor-not-allowed disabled:opacity-35"
             >
-              <span>下一章</span>
-              <ChevronRight className="h-3 w-3" />
+              下一章
             </button>
           </div>
         </footer>

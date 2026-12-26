@@ -99,19 +99,47 @@ export function ReaderContent({
     if (chapter.format !== 'txt') {
       return [];
     }
-    return chapter.content
+    const paragraphs = chapter.content
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
-  }, [chapter.content, chapter.format]);
+    const normalizedTitle = chapter.title.trim();
+    if (
+      normalizedTitle.length > 0 &&
+      paragraphs.length > 1 &&
+      paragraphs[0] === normalizedTitle
+    ) {
+      return paragraphs.slice(1);
+    }
+    return paragraphs;
+  }, [chapter.content, chapter.format, chapter.title]);
 
-  // EPUB hydrated HTML
+  // EPUB hydrated HTML (deduplicating a leading heading that repeats chapter.title)
   const hydratedHtml = useMemo(() => {
     if (chapter.format !== 'epub') {
       return '';
     }
-    return hydrateEpubHtml(chapter.content, (localPath) => toAssetUrl(localPath) ?? '');
-  }, [chapter.content, chapter.format]);
+    let html = hydrateEpubHtml(
+      chapter.content,
+      (localPath) => toAssetUrl(localPath) ?? '',
+    );
+    const normalizedTitle = chapter.title.trim();
+    if (normalizedTitle.length > 0) {
+      const leadingHeadingMatch = html.match(
+        /^\s*<(h[1-4]|p|div)\b[^>]*>([\s\S]*?)<\/\1>\s*/i,
+      );
+      if (leadingHeadingMatch) {
+        const innerText = leadingHeadingMatch[2]
+          .replace(/<[^>]+>/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (innerText === normalizedTitle) {
+          html = html.slice(leadingHeadingMatch[0].length);
+        }
+      }
+    }
+    return html;
+  }, [chapter.content, chapter.format, chapter.title]);
 
   const handleContentClick = useCallback(
     (event: React.MouseEvent<HTMLElement>) => {
@@ -252,6 +280,7 @@ export function ReaderContent({
     settings.lineHeight,
     settings.paragraphSpacing,
     settings.pagePadding,
+    settings.maxWidth,
     settings.fontFamily,
     restorePaginatedPosition,
   ]);
@@ -331,7 +360,7 @@ export function ReaderContent({
     goToPage(pageState.currentPage + 1);
   }, [goToPage, pageState.currentPage]);
 
-  // Keyboard navigation in paginated mode
+  // Keyboard navigation in paginated (左右翻頁) mode: only horizontal keys turn pages
   useEffect(() => {
     if (!isPaginated) {
       return;
@@ -343,14 +372,10 @@ export function ReaderContent({
       if (isEditableElement(event.target)) {
         return;
       }
-      if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+      if (event.key === 'ArrowLeft') {
         event.preventDefault();
         goPrevPage();
-      } else if (
-        event.key === 'ArrowRight' ||
-        event.key === 'PageDown' ||
-        event.key === ' '
-      ) {
+      } else if (event.key === 'ArrowRight' || event.key === ' ') {
         event.preventDefault();
         goNextPage();
       }
@@ -388,18 +413,22 @@ export function ReaderContent({
     [goPrevPage, goNextPage, handleContentClick],
   );
 
+  // Only horizontal wheel/trackpad swipes flip pages in 左右翻頁 mode;
+  // ignore vertical scroll wheel (deltaY) to prevent accidental page turns.
   const handlePagedWheel = useCallback(
     (event: React.WheelEvent<HTMLDivElement>) => {
-      const now = Date.now();
-      if (now - wheelLockRef.current < 180) {
+      if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) {
         return;
       }
-      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-      if (Math.abs(delta) < 10) {
+      if (Math.abs(event.deltaX) < 24) {
+        return;
+      }
+      const now = Date.now();
+      if (now - wheelLockRef.current < 220) {
         return;
       }
       wheelLockRef.current = now;
-      if (delta > 0) {
+      if (event.deltaX > 0) {
         goNextPage();
       } else {
         goPrevPage();
@@ -451,16 +480,18 @@ export function ReaderContent({
         ref={scrollContainerRef}
         data-testid="reader-scroll-container"
         onScroll={handleScrollModeScroll}
-        style={{ backgroundColor: theme.bg, color: theme.text }}
-        className="flex-1 overflow-y-auto"
+        style={{ backgroundColor: theme.surface, color: theme.text }}
+        className="flex-1 overflow-y-auto px-4 py-5 sm:px-6"
       >
         <article
           style={{
             ...typographyStyle,
+            backgroundColor: theme.bg,
+            borderColor: theme.border,
             maxWidth: `${settings.maxWidth}px`,
             padding: `${settings.pagePadding}px`,
           }}
-          className="mx-auto min-h-full"
+          className="mx-auto min-h-full rounded-xl border shadow-sm"
         >
           <header
             style={{ borderColor: theme.border }}
@@ -510,60 +541,75 @@ export function ReaderContent({
   }
 
   // Paginated Mode (single / dual):
+  // Paper card constrains width (maxWidth in single mode; up to 2x maxWidth in dual mode)
+  // so single-page mode stays a comfortable book page instead of stretching across ultra-wide monitors.
   // viewport has vertical-only padding (paddingInline: 0) while <article> uses
   // marginInline: P and columnGap: 2*P so every page/spread stride equals viewport.clientWidth exactly.
   const columnGap = settings.pagePadding * 2;
+  const pageCardMaxWidth = isDual
+    ? Math.min(settings.maxWidth * 2, 1440)
+    : settings.maxWidth;
 
   return (
     <div
-      style={{ backgroundColor: theme.bg, color: theme.text }}
-      className="relative flex flex-1 flex-col overflow-hidden select-text"
+      style={{ backgroundColor: theme.surface, color: theme.text }}
+      className="relative flex flex-1 flex-col overflow-hidden px-4 py-4 select-text sm:px-6"
       onClick={handlePagedClick}
       onWheel={handlePagedWheel}
       data-reading-mode={settings.readingMode}
     >
-      {/* Subtle center book-spine divider shadow in dual-page spread mode */}
-      {isDual && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-4 left-1/2 z-10 w-8 -translate-x-1/2"
-          style={{
-            background: theme.isDark
-              ? 'linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.45) 50%, transparent 100%)'
-              : 'linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.08) 50%, transparent 100%)',
-          }}
-        />
-      )}
-
       <div
-        ref={pagedViewportRef}
-        data-testid="reader-paged-viewport"
-        className="h-full w-full flex-1 overflow-hidden"
+        data-testid="reader-paged-card"
         style={{
-          paddingBlock: `${settings.pagePadding}px`,
-          paddingInline: '0px',
+          backgroundColor: theme.bg,
+          borderColor: theme.border,
+          maxWidth: `${pageCardMaxWidth}px`,
         }}
+        className="relative mx-auto flex h-full w-full flex-col overflow-hidden rounded-xl border shadow-sm"
       >
-        <article
-          data-testid="reader-paged-article"
+        {/* Subtle center book-spine divider shadow in dual-page spread mode */}
+        {isDual && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-4 left-1/2 z-10 w-8 -translate-x-1/2"
+            style={{
+              background: theme.isDark
+                ? 'linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.45) 50%, transparent 100%)'
+                : 'linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.08) 50%, transparent 100%)',
+            }}
+          />
+        )}
+
+        <div
+          ref={pagedViewportRef}
+          data-testid="reader-paged-viewport"
+          className="h-full w-full flex-1 overflow-hidden"
           style={{
-            ...typographyStyle,
-            height: '100%',
-            marginInline: `${settings.pagePadding}px`,
-            columnCount: isDual ? 2 : 1,
-            columnGap: `${columnGap}px`,
-            columnFill: 'auto',
+            paddingBlock: `${settings.pagePadding}px`,
+            paddingInline: '0px',
           }}
         >
-          <header
-            style={{ borderColor: theme.border }}
-            className="mb-4 break-after-avoid border-b pb-3"
+          <article
+            data-testid="reader-paged-article"
+            style={{
+              ...typographyStyle,
+              height: '100%',
+              marginInline: `${settings.pagePadding}px`,
+              columnCount: isDual ? 2 : 1,
+              columnGap: `${columnGap}px`,
+              columnFill: 'auto',
+            }}
           >
-            <h1 className="text-xl font-semibold tracking-tight">{chapter.title}</h1>
-          </header>
+            <header
+              style={{ borderColor: theme.border }}
+              className="mb-4 break-after-avoid border-b pb-3"
+            >
+              <h1 className="text-xl font-semibold tracking-tight">{chapter.title}</h1>
+            </header>
 
-          {renderChapterBody()}
-        </article>
+            {renderChapterBody()}
+          </article>
+        </div>
       </div>
     </div>
   );

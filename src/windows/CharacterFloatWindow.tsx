@@ -204,6 +204,19 @@ export function CharacterFloatWindow() {
     }, 250);
   }, []);
 
+  const handleClose = useCallback(() => {
+    void api.closeWindow(WINDOW_LABEL).catch(async () => {
+      if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+        try {
+          const { getCurrentWindow } = await import('@tauri-apps/api/window');
+          await getCurrentWindow().close();
+        } catch {
+          // Ignore close errors
+        }
+      }
+    });
+  }, []);
+
   const theme = getTheme(settings.theme);
   const bgRgba = hexToRgba(theme.bgRgb, settings.charFloatOpacity);
 
@@ -219,13 +232,12 @@ export function CharacterFloatWindow() {
     >
       {/* Compact Top Drag Bar */}
       <header
-        data-tauri-drag-region
         style={{ borderColor: theme.border }}
         className="flex h-9 shrink-0 items-center justify-between gap-2 border-b px-2.5 text-xs"
       >
         <div
           data-tauri-drag-region
-          className="flex min-w-0 flex-1 items-center gap-1.5 select-none"
+          className="flex h-full min-w-0 flex-1 cursor-move items-center gap-1.5 select-none"
         >
           <GripHorizontal
             data-tauri-drag-region
@@ -281,10 +293,10 @@ export function CharacterFloatWindow() {
 
           <button
             type="button"
-            onClick={() => void api.closeWindow(WINDOW_LABEL)}
+            onClick={handleClose}
             aria-label="關閉人物視窗"
             title="關閉人物視窗"
-            className="inline-flex items-center justify-center rounded p-1 opacity-80 transition hover:bg-rose-500/20 hover:opacity-100"
+            className="inline-flex items-center justify-center rounded p-1 opacity-85 transition hover:bg-rose-500/20 hover:text-rose-500 hover:opacity-100"
           >
             <X className="h-3.5 w-3.5" />
           </button>

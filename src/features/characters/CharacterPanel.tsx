@@ -309,15 +309,17 @@ export function CharacterPanel({
 
           {layout === 'sidebar' && (
             <>
-              <button
-                type="button"
-                onClick={handlePopOut}
-                title="彈出懸浮窗"
-                aria-label="彈出懸浮窗"
-                className="inline-flex items-center justify-center rounded-lg p-1.5 opacity-75 transition hover:bg-current/10 hover:opacity-100"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-              </button>
+              {onPopOut && (
+                <button
+                  type="button"
+                  onClick={handlePopOut}
+                  title="彈出懸浮窗"
+                  aria-label="彈出懸浮窗"
+                  className="inline-flex items-center justify-center rounded-lg p-1.5 opacity-75 transition hover:bg-current/10 hover:opacity-100"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+              )}
               {onClose && (
                 <button
                   type="button"

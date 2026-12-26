@@ -1,41 +1,49 @@
 import {
   ArrowLeft,
   BookOpen,
-  ExternalLink,
   PictureInPicture2,
   SlidersHorizontal,
   Users,
 } from 'lucide-react';
 import type { ThemeDefinition } from '../../lib/themes';
+import type { ChapterSummary } from '../../types/models';
 
 export interface ReaderToolbarProps {
   bookTitle: string;
   chapterTitle: string;
+  chapters: ChapterSummary[];
+  currentChapter: number;
+  fontSize: number;
   theme: ThemeDefinition;
   tocOpen: boolean;
   typographyOpen: boolean;
   characterPanelOpen: boolean;
   onBackToShelf: () => void;
+  onSelectChapter: (chapterIndex: number) => void;
+  onAdjustFontSize: (delta: number) => void;
   onToggleToc: () => void;
   onToggleTypography: () => void;
   onToggleCharacterPanel: () => void;
   onOpenMiniReader: () => void;
-  onOpenCharacterFloat: () => void;
 }
 
 export function ReaderToolbar({
   bookTitle,
   chapterTitle,
+  chapters,
+  currentChapter,
+  fontSize,
   theme,
   tocOpen,
   typographyOpen,
   characterPanelOpen,
   onBackToShelf,
+  onSelectChapter,
+  onAdjustFontSize,
   onToggleToc,
   onToggleTypography,
   onToggleCharacterPanel,
   onOpenMiniReader,
-  onOpenCharacterFloat,
 }: ReaderToolbarProps) {
   const buttonStyle = (active = false): React.CSSProperties =>
     active
@@ -57,10 +65,10 @@ export function ReaderToolbar({
         color: theme.text,
         borderColor: theme.border,
       }}
-      className="z-20 flex h-12 shrink-0 items-center justify-between gap-3 border-b px-3"
+      className="z-20 flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3"
     >
-      {/* Left: Back + Title */}
-      <div className="flex min-w-0 items-center gap-2.5">
+      {/* Left: Back + Title + Quick Chapter Select */}
+      <div className="flex min-w-0 flex-1 items-center gap-2">
         <button
           type="button"
           onClick={onBackToShelf}
@@ -71,7 +79,7 @@ export function ReaderToolbar({
           <span>返回書架</span>
         </button>
 
-        <div className="min-w-0">
+        <div className="min-w-0 shrink">
           <div className="truncate text-sm font-semibold leading-tight">
             {bookTitle}
           </div>
@@ -84,6 +92,26 @@ export function ReaderToolbar({
             </div>
           )}
         </div>
+
+        {chapters.length > 0 && (
+          <select
+            aria-label="快速切換章節"
+            value={currentChapter}
+            onChange={(e) => onSelectChapter(Number(e.target.value))}
+            style={{
+              backgroundColor: theme.bg,
+              color: theme.text,
+              borderColor: theme.border,
+            }}
+            className="hidden max-w-[220px] truncate rounded-lg border px-2 py-1 text-xs xl:block"
+          >
+            {chapters.map((ch) => (
+              <option key={ch.index} value={ch.index}>
+                {ch.index + 1}. {ch.title}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
       {/* Right: Reader controls */}
@@ -96,8 +124,35 @@ export function ReaderToolbar({
           className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-90"
         >
           <BookOpen className="h-3.5 w-3.5" />
-          <span>目錄／書籤</span>
+          <span>作品章節</span>
         </button>
+
+        <div
+          style={{ borderColor: theme.border, backgroundColor: theme.bg }}
+          className="hidden items-center overflow-hidden rounded-lg border md:flex"
+        >
+          <button
+            type="button"
+            disabled={fontSize <= 12}
+            onClick={() => onAdjustFontSize(-1)}
+            aria-label="縮小字體"
+            title="縮小字體"
+            className="px-2 py-1.5 text-xs font-medium transition hover:bg-current/10 disabled:opacity-35"
+          >
+            A-
+          </button>
+          <button
+            type="button"
+            disabled={fontSize >= 36}
+            onClick={() => onAdjustFontSize(1)}
+            aria-label="放大字體"
+            title="放大字體"
+            style={{ borderColor: theme.border }}
+            className="border-l px-2 py-1.5 text-xs font-medium transition hover:bg-current/10 disabled:opacity-35"
+          >
+            A+
+          </button>
+        </div>
 
         <button
           type="button"
@@ -130,17 +185,6 @@ export function ReaderToolbar({
         >
           <PictureInPicture2 className="h-3.5 w-3.5" />
           <span>迷你懸浮窗</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenCharacterFloat}
-          style={buttonStyle(false)}
-          title="開啟獨立人物懸浮窗"
-          className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-90"
-        >
-          <ExternalLink className="h-3.5 w-3.5" />
-          <span>人物懸浮窗</span>
         </button>
       </div>
     </header>
