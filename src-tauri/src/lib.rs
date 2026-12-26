@@ -43,12 +43,24 @@ impl AppState {
     }
 }
 
+fn resolve_data_dir(exe_path: Option<&std::path::Path>, fallback: PathBuf) -> PathBuf {
+    if let Some(exe_dir) = exe_path.and_then(|p| p.parent()) {
+        let portable_dir = exe_dir.join("data");
+        if portable_dir.is_dir() {
+            return portable_dir;
+        }
+    }
+    fallback
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let app_data_dir = app.path().app_data_dir()?;
+            let fallback_dir = app.path().app_data_dir()?;
+            let current_exe = std::env::current_exe().ok();
+            let app_data_dir = resolve_data_dir(current_exe.as_deref(), fallback_dir);
             std::fs::create_dir_all(&app_data_dir)?;
             let state = AppState {
                 db: Mutex::new(Database::open(&app_data_dir.join("reader.db"))?),
@@ -100,4 +112,25 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_data_dir_uses_adjacent_portable_data_folder_when_present() {
+        let base = std::env::temp_dir().join(format!("novel-reader-portable-{}", uuid::Uuid::new_v4()));
+        let portable = base.join("data");
+        std::fs::create_dir_all(&portable).unwrap();
+        let fake_exe = base.join("NovelReader.exe");
+        let fallback = base.join("appdata");
+
+        assert_eq!(resolve_data_dir(Some(&fake_exe), fallback.clone()), portable);
+
+        std::fs::remove_dir_all(&portable).unwrap();
+        assert_eq!(resolve_data_dir(Some(&fake_exe), fallback.clone()), fallback);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
