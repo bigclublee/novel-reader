@@ -50,18 +50,17 @@
 
 ## 📸 介面預覽
 
-<!-- 將 Demo 截圖放入 docs/screenshots/ 後取消下方註解即可在 GitHub 首頁顯示 -->
-<!--
-| 精裝書架 | 三欄閱讀與人物對照 |
+| 精裝書架與資料夾分組 | 三欄閱讀與右側人物對照（TXT） |
 | :---: | :---: |
-| ![書架預覽](docs/screenshots/bookshelf.png) | ![閱讀器與人物對照](docs/screenshots/reader.png) |
+| ![精裝書架與資料夾分組](docs/screenshots/Test%2002.png) | ![三欄閱讀與右側人物對照](docs/screenshots/Test%2005.png) |
 
-| 迷你懸浮閱讀窗 |
+| 置中紙張橫排閱讀介面 | EPUB 彩圖插畫顯示 |
+| :---: | :---: |
+| ![置中紙張橫排閱讀介面](docs/screenshots/Test%2003.png) | ![EPUB 彩圖插畫顯示](docs/screenshots/Test%2001.png) |
+
+| EPUB 內文插圖閱讀 |
 | :---: |
-| ![迷你懸浮閱讀窗](docs/screenshots/mini-reader.png) |
--->
-
-> 💡 Demo 截圖可放置於 [`docs/screenshots/`](docs/screenshots/) 目錄並在上方區塊引用。
+| ![EPUB 內文插圖閱讀](docs/screenshots/Test%2004.png) |
 
 ---
 
